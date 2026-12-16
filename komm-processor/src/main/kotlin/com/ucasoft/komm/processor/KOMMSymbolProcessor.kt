@@ -1,5 +1,6 @@
 package com.ucasoft.komm.processor
 
+import com.google.devtools.ksp.ApiFeatures
 import com.google.devtools.ksp.processing.*
 import com.google.devtools.ksp.symbol.*
 import com.google.devtools.ksp.validate
@@ -15,6 +16,7 @@ import kotlin.reflect.KClass
 
 class KOMMSymbolProcessor(
     private val codeGenerator: CodeGenerator,
+    override val apiFeatures: ApiFeatures,
     private val logger: KSPLogger,
     private val options: Map<String, String>
 ) : SymbolProcessor {
@@ -50,7 +52,7 @@ class KOMMSymbolProcessor(
             file.writeTo(codeGenerator, true, classDeclarations.mapNotNull { it.containingFile })
         }
 
-        return symbols.filterNot { it.validate() }
+        return symbols.filterNot { it.validate(apiFeatures = apiFeatures) }
     }
 
     private fun loadPlugins(): Map<KClass<out KOMMPlugin>, List<Class<*>>> {
