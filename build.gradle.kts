@@ -6,7 +6,7 @@ plugins {
 }
 
 tasks.wrapper {
-    gradleVersion = "9.6.1"
+    gradleVersion = "9.9.4"
 }
 
 allprojects {
