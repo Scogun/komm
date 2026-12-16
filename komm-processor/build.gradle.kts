@@ -40,6 +40,15 @@ kotlin {
     }
 }
 
+// TODO Remove this workaround when https://youtrack.jetbrains.com/issue/KT-92341 is fixed
+kover {
+    currentProject {
+        instrumentation {
+            excludedClasses.add("org.jetbrains.kotlin.KtNodeTypes")
+        }
+    }
+}
+
 mavenPublishing {
     publishToMavenCentral()
     signAllPublications()
