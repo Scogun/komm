@@ -46,10 +46,16 @@ tasks.test {
     }
 }
 
-// The other modules are multiplatform ones: `allTest` runs the tests of the whole build.
-tasks.register("allTest") {
+// The other modules are multiplatform ones, where these tasks run and clean the tests of all targets.
+// With the same names here `./gradlew cleanAllTests allTests` covers the whole build.
+tasks.register("allTests") {
     group = "verification"
     dependsOn(tasks.test)
+}
+
+tasks.register("cleanAllTests") {
+    group = "verification"
+    dependsOn("cleanTest")
 }
 
 mavenPublishing {
