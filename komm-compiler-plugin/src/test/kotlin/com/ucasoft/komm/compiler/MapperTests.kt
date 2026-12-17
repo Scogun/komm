@@ -21,6 +21,22 @@ internal class MapperTests : MapperCompilationTests() {
     }
 
     @Test
+    fun infersClassesFromRules() {
+        run(
+            """
+            data class Source(val id: Int, val userName: String)
+            data class Destination(val name: String, val id: Int)
+
+            val toDestination = mapper {
+                Destination::name from Source::userName
+            }
+
+            fun run() = toDestination(Source(1, "one"))
+            """
+        ).toString().shouldBe("Destination(name=one, id=1)")
+    }
+
+    @Test
     fun mapsReadmeExample() {
         run(
             """

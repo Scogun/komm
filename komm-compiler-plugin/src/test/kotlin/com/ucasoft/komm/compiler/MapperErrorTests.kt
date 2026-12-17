@@ -3,6 +3,7 @@ package com.ucasoft.komm.compiler
 import com.tschuchort.compiletesting.KotlinCompilation
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
 import org.junit.jupiter.api.Test
 
 internal class MapperErrorTests : MapperCompilationTests() {
@@ -177,6 +178,27 @@ internal class MapperErrorTests : MapperCompilationTests() {
             "There is more than one rule for 'id'.",
             "Destination::id ifNull"
         )
+    }
+
+    @Test
+    fun ruleValueOfWrongTypeFails() {
+        val result = compile(
+            """
+            data class Source(val id: Int?)
+            data class Destination(val id: Int, val name: String, val note: String?)
+
+            val toDestination = mapper<Source, Destination> {
+                Destination::id ifNull { "none" }
+                Destination::name from { 5 }
+                Destination::note from { null }
+            }
+            """
+        )
+
+        result.exitCode.shouldBe(KotlinCompilation.ExitCode.COMPILATION_ERROR)
+        result.messages.shouldContain("Test.kt:10:17 KOMM: The value of the rule does not fit 'id' (kotlin.Int).")
+        result.messages.shouldContain("Test.kt:11:17 KOMM: The value of the rule does not fit 'name' (kotlin.String).")
+        result.messages.shouldNotContain("'note'")
     }
 
     @Test

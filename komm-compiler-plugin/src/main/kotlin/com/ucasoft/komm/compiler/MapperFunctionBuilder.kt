@@ -75,10 +75,14 @@ internal class MapperFunctionBuilder(
         val problems = mutableListOf<Pair<PropertyInfo, String>>()
         for (slot in plan.slots) {
             val value = slot.source
+            val slotType = with(classes) { slot.slot.type.irType }
+            val handle = (value as? ValueSource.Explicit)?.handle ?: (value as? ValueSource.NullSubstitute)?.handle
+            if (!fits(handle as IrExpression?, slotType)) {
+                problems.add(slot.slot to "The value of the rule does not fit '${slot.slot.name}' (${slotType.render()}).")
+            }
             val cast = value as? ValueSource.Cast ?: (value as? ValueSource.NullSubstitute)?.inner as? ValueSource.Cast
             val kind = cast?.kind as? CastKind.Function ?: continue
             val receiverType = with(classes) { cast.inner.ref.property.type.irType }.makeNotNull()
-            val slotType = with(classes) { slot.slot.type.irType }
             val expectedType = if (kind.safeCall || value is ValueSource.NullSubstitute) slotType.makeNullable() else slotType
             val conversion = findConversion(receiverType, kind, expectedType)
             if (conversion == null) {
@@ -91,6 +95,15 @@ internal class MapperFunctionBuilder(
             }
         }
         return problems
+    }
+
+    /**
+     * Whether a property of the [expectedType] can take the value which a rule gives. The compiler does not check that:
+     * the type of a property reference is covariant, so `T` of a rule becomes a common supertype of both types.
+     */
+    private fun fits(handle: IrExpression?, expectedType: IrType): Boolean {
+        val valueType = (handle?.type as? IrSimpleType)?.arguments?.lastOrNull()?.typeOrNull ?: return true
+        return classes.isSubtype(valueType, expectedType)
     }
 
     fun build(plan: MappingPlan, destination: ClassInfo, parent: IrDeclarationParent): IrExpression {
