@@ -20,6 +20,7 @@ kotlin {
         jvmMain {
             dependencies {
                 implementation(libs.exposed.core)
+                implementation(project(":komm-dsl-exposed"))
             }
         }
         jsMain
@@ -27,8 +28,10 @@ kotlin {
 }
 
 dependencies {
-    // In a regular project the Gradle plugin `com.ucasoft.komm` adds the compiler plugin and `komm-dsl`.
+    // In a regular project the Gradle plugin `com.ucasoft.komm` adds the compiler plugin and `komm-dsl`,
+    // and with `komm { exposed.set(true) }` the Exposed plugin and `komm-dsl-exposed` too.
     add("kotlinCompilerPluginClasspath", project(":komm-compiler-plugin"))
+    add("kotlinCompilerPluginClasspath", project(":komm-compiler-plugin-exposed"))
     add("kspJvm", project(":komm-plugins-enum"))
     add("kspJvm", project(":komm-plugins-exposed"))
     add("kspJvm", project(":komm-plugins-iterable"))

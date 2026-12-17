@@ -53,6 +53,8 @@ The **Kotlin Object Multiplatform Mapper** provides you a possibility to generat
   * [Usage](#usage-3)
   * [Rules](#rules)
   * [Type conversions](#type-conversions)
+  * [Exposed - ResultRow Mapping](#exposed---resultrow-mapping)
+  * [Plugins of the compiler plugin](#plugins-of-the-compiler-plugin)
   * [Limitations](#limitations)
 ---
 
@@ -1098,6 +1100,8 @@ plugins {
 komm {
     // Print where every property of each mapper comes from (run Gradle with --info to see it)
     dump.set(true)
+    // Map rows of Exposed tables with rowMapper (see below)
+    exposed.set(true)
 }
 ```
 
@@ -1215,7 +1219,69 @@ The names of enum constants are compared during compilation. `LEFT` and `RIGHT` 
 so the mapper above does not compile without `ifUnknown`. This is different from the enum plugin of KSP, which fails at run time.
 Enums inside a collection have no `ifUnknown`: use `from { }` when their constants differ.
 
+### Exposed - ResultRow Mapping
+The Exposed plugin of the compiler plugin maps a `ResultRow` of a table. Turn it on in the build script:
+
+```kotlin
+komm {
+    exposed.set(true)
+}
+```
+It adds the `komm-dsl-exposed` library to the main JVM source set and `komm-compiler-plugin-exposed` to the compiler plugin.
+
+#### Classes declaration
+```kotlin
+object SourceObject: Table() {
+    val id = integer("id").autoIncrement()
+    val userName = varchar("name", 255)
+    val age = integer("age").nullable()
+
+    override val primaryKey = PrimaryKey(id)
+}
+
+data class DestinationObject(
+    val id: Int,
+    val name: String,
+    val age: Int
+)
+```
+#### Mapper declaration
+```kotlin
+val toDestinationObject = rowMapper<SourceObject, DestinationObject> {
+    DestinationObject::name from SourceObject::userName
+    DestinationObject::age ifNull { 18 }
+}
+
+val destinations = SourceObject.selectAll().map(toDestinationObject)
+```
+The result is a plain function: `(ResultRow) -> DestinationObject`, or `(ResultRow, Context) -> DestinationObject` for `rowMapper<SourceObject, DestinationObject, Context> { }`.
+
+The columns of the table are the sources: a property gets `row[SourceObject.id]` of the same-named column.
+All the rules and the type conversions above work the same way, and `it` of a lambda is the row:
+
+```kotlin
+DestinationObject::name from { "${it[SourceObject.firstName]} ${it[SourceObject.lastName]}" }
+```
+The table has to be an object.
+
+### Plugins of the compiler plugin
+The Exposed plugin is built on an interface which other plugins can implement: `KommSourcePlugin` of `komm-compiler-plugin`.
+A plugin teaches the compiler plugin to map from a source which is not a class with properties:
+
+* it comes with its own function to declare a mapper, as `rowMapper` is, which takes the rules as `RulesBuilder<P, S, D, C>.() -> Unit`,
+  where `P` is the type whose properties are the sources and `S` is the value which the mapping function takes;
+* `KommSourcePlugin.getSource` recognizes a call of that function and returns the properties of the source with the way to read each of them;
+* the implementation is listed in `META-INF/services/com.ucasoft.komm.compiler.plugins.KommSourcePlugin` and its artifact
+  is added to the class path of the compiler plugin:
+
+```kotlin
+dependencies {
+    add("kotlinCompilerPluginClasspath", "com.example:my-komm-plugin:1.0.0")
+}
+```
+A plugin works with the IR of the Kotlin compiler, so it is bound to the Kotlin version of the compiler plugin too.
+
 ### Limitations
 * The rules have to be written in place, as a plain list: nothing inside `mapper { }` is executed.
 * `to<Type>()` is looked for among the members of the source type and the extensions of `kotlin`, `kotlin.text` and `kotlin.collections`. Use `from { }` for anything else.
-* The KSP plugins are not used by the compiler plugin. Enums and collections are converted without them; there is no equivalent of the Exposed plugin, of `@MapFunction` and of the `to` direction yet.
+* The KSP plugins are not used by the compiler plugin. Enums and collections are converted without them, and Exposed has its own plugin; there is no equivalent of `@MapFunction` and of the `to` direction yet.
