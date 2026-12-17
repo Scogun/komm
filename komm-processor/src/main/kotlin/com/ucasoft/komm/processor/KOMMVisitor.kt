@@ -1,6 +1,5 @@
 package com.ucasoft.komm.processor
 
-import com.google.devtools.ksp.isPrivate
 import com.google.devtools.ksp.symbol.*
 import com.squareup.kotlinpoet.CodeBlock
 import com.squareup.kotlinpoet.FunSpec
@@ -28,13 +27,6 @@ class KOMMVisitor(
     private val typePlugins by lazy {
         plugins[KOMMTypePlugin::class]
             ?.map { it.getDeclaredConstructor().newInstance() } ?: emptyList()
-    }
-
-    enum class MapTo {
-
-        Constructor,
-
-        Also
     }
 
     enum class Direction {
@@ -143,25 +135,15 @@ class KOMMVisitor(
             imports,
             context?.let { "kommContext" }
         )
-        val properties = destination.getAllProperties().groupBy { p ->
-            destination.primaryConstructor?.parameters?.any { it.name == p.simpleName }
-        }
+        val constructorProperties = propertyMapper.mapConstructorProperties()
 
-        val constructorProperties = properties[true]?.mapNotNull {
-            propertyMapper.map(it, MapTo.Constructor)
-        }
-
-        val noConstructorProperties = properties[false]?.filter {
-            !it.isPrivate() && it.setter != null && !it.setter!!.modifiers.contains(Modifier.PRIVATE)
-        }?.mapNotNull {
-            propertyMapper.map(it, MapTo.Also)
-        }
+        val noConstructorProperties = propertyMapper.mapNoConstructorProperties()
 
         val statement = buildString {
             appendLine("return %T(")
-            constructorProperties?.forEach { appendLine("\t$it,") }
+            constructorProperties.forEach { appendLine("\t$it,") }
             deleteLast(2)
-            if (noConstructorProperties.isNullOrEmpty()) {
+            if (noConstructorProperties.isEmpty()) {
                 append(")")
             } else {
                 appendLine(").also { ")

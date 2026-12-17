@@ -18,6 +18,7 @@ kotlin {
         jvmMain {
             dependencies {
                 implementation(project(":komm-annotations"))
+                implementation(project(":komm-logic"))
                 implementation(project(":komm-plugins-core"))
                 implementation(libs.ksp.processor)
                 implementation(libs.kotlin.poet.ksp)

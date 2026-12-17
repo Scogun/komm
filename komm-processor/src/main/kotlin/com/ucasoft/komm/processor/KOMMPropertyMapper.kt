@@ -1,10 +1,27 @@
 package com.ucasoft.komm.processor
 
+import com.google.devtools.ksp.isPrivate
 import com.google.devtools.ksp.symbol.*
 import com.squareup.kotlinpoet.ksp.toTypeName
 import com.ucasoft.komm.abstractions.KOMMContextConverter
 import com.ucasoft.komm.abstractions.KOMMContextResolver
 import com.ucasoft.komm.annotations.*
+import com.ucasoft.komm.logic.Access
+import com.ucasoft.komm.logic.CastFunction
+import com.ucasoft.komm.logic.CastKind
+import com.ucasoft.komm.logic.ClassInfo
+import com.ucasoft.komm.logic.Diagnostic
+import com.ucasoft.komm.logic.MappingConfig
+import com.ucasoft.komm.logic.MappingPlanner
+import com.ucasoft.komm.logic.MappingSpec
+import com.ucasoft.komm.logic.MemberRules
+import com.ucasoft.komm.logic.PropertyInfo
+import com.ucasoft.komm.logic.Severity
+import com.ucasoft.komm.logic.SlotRules
+import com.ucasoft.komm.logic.SourceRef
+import com.ucasoft.komm.logic.TypeInfo
+import com.ucasoft.komm.logic.TypeRelations
+import com.ucasoft.komm.logic.ValueSource
 import com.ucasoft.komm.plugins.KOMMCastPlugin
 import com.ucasoft.komm.plugins.exceptions.KOMMPluginsException
 import com.ucasoft.komm.processor.exceptions.KOMMCastException
@@ -13,6 +30,10 @@ import com.ucasoft.komm.processor.extensions.getConfigValue
 import com.ucasoft.komm.processor.finders.annotation.KOMMClassAnnotationFinder
 import com.ucasoft.komm.processor.finders.annotation.KOMMPropertyAnnotationFinder
 
+/**
+ * KSP frontend of the mapping rules: describes the classes and the annotations to `komm-logic`,
+ * then renders the planned value of every destination property as Kotlin code.
+ */
 class KOMMPropertyMapper(
     source: KSType,
     destination: KSType,
@@ -34,56 +55,78 @@ class KOMMPropertyMapper(
     private val propertyAnnotationFinder = KOMMPropertyAnnotationFinder(forClass)
     private val classAnnotationFinder = KOMMClassAnnotationFinder(forClass, annotationOwner)
 
-    private val sourceProperties = getSourceProperties(source)
-    private val embeddedSourceProperties = getEmbeddedSourceProperties(source)
+    private val typeRelations = object : TypeRelations {
 
-    fun map(destination: KSPropertyDeclaration, mapTo: KOMMVisitor.MapTo): String? {
-        val resolver = propertyAnnotationFinder.findResolver(destination)
-            ?: classAnnotationFinder.findTargetDefaultResolver(destination)
-        if (!config.getConfigValue<Boolean>(MapConfiguration::mapDefaultAsFallback.name) && resolver != null) {
-            return "$destination = ${mapResolver(resolver, mapTo)}"
-        }
+        override fun isAssignable(from: TypeInfo, to: TypeInfo) = to.ksType.isAssignableFrom(from.ksType)
 
-        val sourceName = getMapName(destination)
-        val source = getSourceProperty(sourceName)
-            ?: return handleNoSourceProperty(resolver, destination, sourceName, mapTo)
-        val sourceProperty = source.sourceProperty
+        override fun findCast(from: TypeInfo, to: TypeInfo): Any? {
+            val sourceType = from.ksType
+            val destinationType = to.ksType
+            val castPlugin = plugins.filter { it.forCast(sourceType, destinationType) }
 
-        val converter = when (direction) {
-            KOMMVisitor.Direction.From -> propertyAnnotationFinder.findConverter(destination)
-            KOMMVisitor.Direction.To -> (sourceProperty as? KSPropertyDeclaration)?.let {
-                propertyAnnotationFinder.findConverter(it)
+            return when (castPlugin.count()) {
+                0 -> null
+                1 -> castPlugin.first()
+                else -> throw KOMMPluginsException("There are more than one plugin for casting from $sourceType to $destinationType.")
             }
         }
-        val function = when (direction) {
-            KOMMVisitor.Direction.From -> propertyAnnotationFinder.findFunction(destination)
-            KOMMVisitor.Direction.To -> (sourceProperty as? KSPropertyDeclaration)?.let {
-                propertyAnnotationFinder.findFunction(it)
+
+        override fun embeddedClass(property: PropertyInfo): ClassInfo? {
+            val embeddedType = (property.handle as KSPropertyDeclaration).type.resolve()
+            if (embeddedType.declaration !is KSClassDeclaration) {
+                return null
             }
-        }
-        val nullSubstituteResolver = when (direction) {
-            KOMMVisitor.Direction.From -> propertyAnnotationFinder.findSubstituteResolver(destination)
-            KOMMVisitor.Direction.To -> (sourceProperty as? KSPropertyDeclaration)?.let {
-                propertyAnnotationFinder.findSubstituteResolver(it)
-            }
-        }
-        return when {
-            converter != null ->
-                if (converter.isContextConverter)
-                    "$destination = $converter(this, ${getRequiredContextParameterName()}).convert(${getSourceAccessName(source)})"
-                else
-                    "$destination = $converter(this).convert(${getSourceAccessName(source)})"
-            nullSubstituteResolver != null ->
-                "$destination = ${
-                    getSourceWithCast(destination, source, function, useSafeAccess = true)
-                } ?: ${mapResolver(nullSubstituteResolver, mapTo)}"
-            else ->
-                "$destination = ${getSourceWithCast(destination, source, function)}"
+
+            return getSourceInfo(embeddedType)
         }
     }
 
-    private fun mapResolver(resolver: KSType, mapTo: KOMMVisitor.MapTo): String {
-        val destination = if (mapTo == KOMMVisitor.MapTo.Constructor) "null" else "it"
+    private val planner = createPlanner(source, destination)
+
+    /** `name = value` for every constructor property. */
+    fun mapConstructorProperties() = planner.constructorSlots.mapNotNull(::map)
+
+    /** `name = value` for every mutable property outside the constructor which has a source. */
+    fun mapNoConstructorProperties() = planner.bodySlots.mapNotNull(::map)
+
+    private fun createPlanner(source: KSType, destination: KSType): MappingPlanner {
+        val destinationInfo = getDestinationInfo(destination.declaration as KSClassDeclaration)
+        return MappingPlanner(
+            MappingSpec(
+                getSourceInfo(source),
+                destinationInfo,
+                destinationInfo.properties.associate { it.name to DestinationRules(it.handle as KSPropertyDeclaration) },
+                classAnnotationFinder.getSuitedEmbeddedAnnotations().map { annotation ->
+                    annotation.arguments.first { it.name?.asString() == MapEmbedded::name.name }.value.toString()
+                },
+                MappingConfig(
+                    tryAutoCast = config.getConfigValue(MapConfiguration::tryAutoCast.name),
+                    allowNotNullAssertion = config.getConfigValue(MapConfiguration::allowNotNullAssertion.name),
+                    explicitAsFallback = config.getConfigValue(MapConfiguration::mapDefaultAsFallback.name)
+                )
+            ),
+            typeRelations,
+            ::fail
+        )
+    }
+
+    private fun map(slot: PropertyInfo) = when (val value = planner.planSlot(slot)) {
+        is ValueSource.Explicit -> "${slot.name} = ${mapResolver(value.handle as KSType, slot)}"
+        is ValueSource.Convert -> {
+            val converter = value.handle as KSType
+            if (converter.isContextConverter)
+                "${slot.name} = $converter(this, ${getRequiredContextParameterName()}).convert(${getSourceAccessName(value.inner)})"
+            else
+                "${slot.name} = $converter(this).convert(${getSourceAccessName(value.inner)})"
+        }
+        is ValueSource.NullSubstitute ->
+            "${slot.name} = ${getSourceWithCast(slot, value.inner)} ?: ${mapResolver(value.handle as KSType, slot)}"
+        is ValueSource.Direct, is ValueSource.Cast -> "${slot.name} = ${getSourceWithCast(slot, value)}"
+        ValueSource.Skip, ValueSource.Unresolved -> null
+    }
+
+    private fun mapResolver(resolver: KSType, slot: PropertyInfo): String {
+        val destination = if (slot.isCtorParam) "null" else "it"
         return if (resolver.isContextResolver) {
             "$resolver($destination, ${getRequiredContextParameterName()}).resolve()"
         } else {
@@ -128,21 +171,6 @@ class KOMMPropertyMapper(
         }
     }
 
-    private fun getSourceProperty(sourceName: String): EmbeddedSourceProperty? {
-        sourceProperties[sourceName]?.let { return EmbeddedSourceProperty(null, it) }
-
-        val embeddedProperties = embeddedSourceProperties[sourceName] ?: return null
-        if (embeddedProperties.count() > 1) {
-            throw KOMMException(
-                "There are more than one embedded property with the same name $sourceName: ${
-                    embeddedProperties.joinToString { getSourceAccessName(it) }
-                }."
-            )
-        }
-
-        return embeddedProperties.first()
-    }
-
     private fun getMapNames(member: KSPropertyDeclaration): List<String> {
         val mapsFor = propertyAnnotationFinder.getSuitedNamedAnnotations(member)
         val result = mutableListOf(member.toString()).apply {
@@ -167,214 +195,176 @@ class KOMMPropertyMapper(
         return member.toString()
     }
 
-    private fun handleNoSourceProperty(
-        resolver: KSType?,
-        destination: KSPropertyDeclaration,
-        sourceName: String,
-        mapTo: KOMMVisitor.MapTo
-    ) = when {
-        resolver != null -> "$destination = ${mapResolver(resolver, mapTo)}"
-        mapTo == KOMMVisitor.MapTo.Constructor -> {
-            val destinationName = destination.simpleName.asString()
-            if (destinationName == sourceName) {
-                throw KOMMException("There is no mapping for $destinationName property! You can use @${MapDefault::class.simpleName} or name support annotations (e.g. @${MapName::class.simpleName} etc.).")
-            } else {
-                throw KOMMException("There is no mapping for $destinationName property! It seems you specify bad name ($sourceName) into name support annotation (e.g. @${MapName::class.simpleName} etc.).")
-            }
+    private fun getDestinationInfo(destination: KSClassDeclaration): ClassInfo {
+        val parameters = destination.primaryConstructor?.parameters
+        val properties = if (parameters == null) {
+            emptyList()
+        } else {
+            destination.getAllProperties().map { property ->
+                val parameter = parameters.firstOrNull { it.name == property.simpleName }
+                PropertyInfo(
+                    property.simpleName.asString(),
+                    { getTypeInfo(property.type.resolve()) },
+                    isCtorParam = parameter != null,
+                    hasDefault = parameter?.hasDefault ?: false,
+                    hasPublicSetter = parameter == null &&
+                            !property.isPrivate() && property.setter != null && !property.setter!!.modifiers.contains(Modifier.PRIVATE),
+                    declaresNullSubstitute = property.hasNullSubstitute,
+                    handle = property
+                )
+            }.toList()
         }
 
-        else -> null
+        return ClassInfo(destination.name, properties, destination)
     }
 
-    private fun getSourceProperties(source: KSType): Map<String, KSDeclaration> {
+    private fun getSourceInfo(source: KSType): ClassInfo {
         val sourceClass = source.declaration as KSClassDeclaration
-        val properties = sourceClass.getAllProperties().flatMap {
-            getMapNames(it).map { name -> name to it as KSDeclaration }
+        val properties = sourceClass.getAllProperties().map {
+            PropertyInfo(
+                it.simpleName.asString(),
+                { getTypeInfo(it.type.resolve()) },
+                aliases = getMapNames(it).drop(1),
+                rules = if (direction == KOMMVisitor.Direction.To) PropertyRules(it) else null,
+                declaresNullSubstitute = it.hasNullSubstitute,
+                handle = it
+            )
         }
-        val result = mutableMapOf<String, KSDeclaration>()
-        properties.forEach {
-            if (result.containsKey(it.first)) {
-                throw KOMMException("There are more than one property with the same name ${it.first} from source ${sourceClass.simpleName.asString()}.")
-            }
-            result[it.first] = it.second
+        val functions = sourceClass.getAllFunctions().filter { it.parameters.isEmpty() }.map {
+            PropertyInfo(
+                it.toString().substring(3).lowercase(),
+                { getTypeInfo(it.returnType!!.resolve()) },
+                isGetter = true,
+                handle = it
+            )
         }
-        return result.apply {
-            putAll(
-                sourceClass.getAllFunctions().filter { it.parameters.isEmpty() }
-                    .associateBy { getSourcePropertyName(it) })
-        }
+
+        return ClassInfo(sourceClass.name, (properties + functions).toList(), sourceClass)
     }
 
-    private fun getEmbeddedSourceProperties(
-        source: KSType
-    ): Map<String, List<EmbeddedSourceProperty>> {
-        return classAnnotationFinder.getSuitedEmbeddedAnnotations()
-            .flatMap { annotation ->
-                val embeddedName = annotation.arguments
-                    .first { it.name?.asString() == MapEmbedded::name.name }
-                    .value
-                    .toString()
-                val embeddedSource = sourceProperties[embeddedName]
-                    ?: throw KOMMException("There is no embedded mapping source $embeddedName property from source ${source.declaration.simpleName.asString()}.")
-                if (embeddedSource !is KSPropertyDeclaration) {
-                    throw KOMMException("Embedded mapping source $embeddedName from source ${source.declaration.simpleName.asString()} is not a property.")
+    private val KSClassDeclaration.name
+        get() = qualifiedName?.asString() ?: simpleName.asString()
+
+    private fun getTypeInfo(type: KSType) = TypeInfo(
+        type.declaration.qualifiedName?.asString() ?: type.declaration.simpleName.asString(),
+        type.toTypeName().isNullable,
+        handle = type
+    )
+
+    private val TypeInfo.ksType: KSType
+        get() {
+            val type = handle as KSType
+            return when {
+                nullable && !type.isMarkedNullable -> type.makeNullable()
+                !nullable && type.isMarkedNullable -> type.makeNotNullable()
+                else -> type
+            }
+        }
+
+    private fun getSourceWithCast(slot: PropertyInfo, value: ValueSource): String = when (value) {
+        is ValueSource.Direct -> getSourceAccessName(value)
+        is ValueSource.Cast -> when (val kind = value.kind) {
+            is CastKind.Plugin -> (kind.handle as KOMMCastPlugin).cast(
+                value.inner.ref.property.handle as KSDeclaration,
+                getSourceAccessName(value.inner),
+                kind.sourceType.ksType,
+                slot.handle as KSPropertyDeclaration,
+                slot.type.ksType
+            )
+            is CastKind.Function -> {
+                kind.packageName?.let {
+                    imports[it] = imports[it].orEmpty() + kind.name
                 }
-                val embeddedType = embeddedSource.type.resolve()
-                if (embeddedType.declaration !is KSClassDeclaration) {
-                    throw KOMMException("Embedded mapping source $embeddedName from source ${source.declaration.simpleName.asString()} is not a class.")
-                }
-
-                getSourceProperties(embeddedType).map { it.key to EmbeddedSourceProperty(embeddedSource, it.value) }
-            }
-            .groupBy({ it.first }, { it.second })
-    }
-
-    private fun getSourceWithCast(
-        destinationProperty: KSPropertyDeclaration,
-        source: EmbeddedSourceProperty,
-        function: Pair<String, String>?,
-        useSafeAccess: Boolean = false
-    ): String {
-        val propertyName = getSourceAccessName(source, useSafeAccess)
-        val propertyType = getSourcePropertyType(source.sourceProperty)
-
-        val destinationType = destinationProperty.type.resolve()
-        val destinationIsNullable = destinationType.toTypeName().isNullable
-        val sourceIsNullable = source.isNullable
-        val effectiveSourceType = if (sourceIsNullable) propertyType.makeNullable() else propertyType
-
-        if (destinationType.isAssignableFrom(effectiveSourceType)) {
-            return if (sourceIsNullable && destinationIsNullable) {
-                getSourceAccessName(source, useSafeAccess = true)
-            } else {
-                propertyName
+                "${getSourceAccessName(value.inner)}${if (kind.safeCall) "?." else "."}${kind.name}()"
             }
         }
-
-        if (!config.getConfigValue<Boolean>(MapConfiguration::tryAutoCast.name)) {
-            throw KOMMCastException("AutoCast is turned off! You have to use @${MapConvert::class.simpleName} annotation to cast (${destinationProperty.simpleName.asString()}: $destinationType) from ($propertyName: $propertyType).")
-        }
-
-        val allowNotNullAssertion = config.getConfigValue<Boolean>(MapConfiguration::allowNotNullAssertion.name)
-        if (!canMapNullableSource(source, destinationProperty, destinationIsNullable, allowNotNullAssertion)) {
-            throw KOMMCastException("Auto Not-Null Assertion is not allowed! You have to use @${NullSubstitute::class.simpleName} annotation for ${destinationProperty.simpleName.asString()} property.")
-        }
-
-        getSourceWithPluginCast(source, propertyName, effectiveSourceType, destinationProperty, destinationType)?.let {
-            return it
-        }
-
-        if (sourceIsNullable && destinationType.isAssignableFrom(propertyType.makeNotNullable())) {
-            return if (useSafeAccess) propertyName else getSourceAccessName(source, assertNotNull = true)
-        }
-
-        val conversionFunctionName = "to${destinationType.declaration.simpleName.asString()}"
-        val functionName = function?.second?.ifEmpty { conversionFunctionName } ?: conversionFunctionName
-        if (function != null) {
-            imports[function.first] = imports[function.first].orEmpty() + functionName
-        }
-        val receiverPrefix = getCastReceiverPrefix(
-            source,
-            propertyName,
-            sourceIsNullable,
-            destinationIsNullable,
-            useSafeAccess
-        )
-
-        return "$receiverPrefix$functionName()"
+        else -> throw KOMMException("There is no source property for ${slot.name}")
     }
 
-    private fun getCastReceiverPrefix(
-        source: EmbeddedSourceProperty,
-        propertyName: String,
-        sourceIsNullable: Boolean,
-        destinationIsNullable: Boolean,
-        useSafeAccess: Boolean
-    ): String {
-        val shouldUseSafeCall = sourceIsNullable && (useSafeAccess || destinationIsNullable)
-        val sourceAccessName = when {
-            shouldUseSafeCall -> getSourceAccessName(source, useSafeAccess = true)
-            sourceIsNullable -> getSourceAccessName(source, assertNotNull = true)
-            else -> propertyName
-        }
+    private fun getSourceAccessName(source: ValueSource.Direct) = getSourceAccessName(source.ref, source.access)
 
-        return "$sourceAccessName${if (shouldUseSafeCall) "?." else "."}"
-    }
-
-    private fun canMapNullableSource(
-        source: EmbeddedSourceProperty,
-        destinationProperty: KSPropertyDeclaration,
-        destinationIsNullable: Boolean,
-        allowNotNullAssertion: Boolean
-    ): Boolean {
-        if (!source.isNullable || destinationIsNullable || allowNotNullAssertion) {
-            return true
-        }
-
-        return destinationProperty.hasNullSubstitute || source.sourceProperty.hasNullSubstitute
-    }
-
-    private val KSDeclaration.hasNullSubstitute
-        get() = (this as? KSPropertyDeclaration)
-            ?.annotations
-            ?.any { it.shortName.asString() == NullSubstitute::class.simpleName }
-            ?: false
-
-    private fun getSourceWithPluginCast(
-        source: EmbeddedSourceProperty,
-        propertyName: String,
-        sourceType: KSType,
-        destinationProperty: KSPropertyDeclaration,
-        destinationType: KSType
-    ): String? {
-        val castPlugin = plugins.filter { it.forCast(sourceType, destinationType) }
-
-        return when (castPlugin.count()) {
-            0 -> null
-            1 -> castPlugin.first().cast(source.sourceProperty, propertyName, sourceType, destinationProperty, destinationType)
-            else -> throw KOMMPluginsException("There are more than one plugin for casting from $sourceType to $destinationType.")
-        }
-    }
-
-    private fun getSourceAccessName(
-        source: EmbeddedSourceProperty,
-        useSafeAccess: Boolean = false,
-        assertNotNull: Boolean = false
-    ): String {
-        val propertyName = getSourcePropertyName(source.sourceProperty)
-        val propertyAssertion = if (assertNotNull && isNullable(source.sourceProperty)) "!!" else ""
-        val embeddedProperty = source.embeddedProperty ?: return "$propertyName$propertyAssertion"
-        val embeddedName = embeddedProperty.simpleName.asString()
+    private fun getSourceAccessName(source: SourceRef, access: Access = Access.Plain): String {
+        val useSafeAccess = access == Access.Safe
+        val assertNotNull = access == Access.AssertNotNull
+        val propertyName = source.property.name
+        val propertyAssertion = if (assertNotNull && source.property.type.nullable) "!!" else ""
+        val embeddedProperty = source.embedded ?: return "$propertyName$propertyAssertion"
+        val embeddedName = embeddedProperty.name
         val embeddedAccess = when {
-            useSafeAccess && isNullable(embeddedProperty) -> "$embeddedName?"
-            assertNotNull && isNullable(embeddedProperty) -> "$embeddedName!!"
+            useSafeAccess && embeddedProperty.type.nullable -> "$embeddedName?"
+            assertNotNull && embeddedProperty.type.nullable -> "$embeddedName!!"
             else -> embeddedName
         }
 
         return "$embeddedAccess.$propertyName$propertyAssertion"
     }
 
-    private fun getSourcePropertyName(sourceProperty: KSDeclaration) = when (sourceProperty) {
-        is KSFunctionDeclaration -> sourceProperty.toString().substring(3).lowercase()
-        else -> sourceProperty.simpleName.asString()
-    }
+    private fun fail(diagnostic: Diagnostic) {
+        if (diagnostic.severity != Severity.Error) {
+            return
+        }
 
-    companion object {
-        internal fun isNullable(sourceProperty: KSDeclaration) =
-            getSourcePropertyType(sourceProperty).toTypeName().isNullable
-
-        private fun getSourcePropertyType(sourceProperty: KSDeclaration) = when (sourceProperty) {
-            is KSFunctionDeclaration -> sourceProperty.returnType!!.resolve()
-            is KSPropertyDeclaration -> sourceProperty.type.resolve()
-            else -> throw KOMMException("There is no source property for ${sourceProperty.simpleName}")
+        throw when (diagnostic) {
+            is Diagnostic.DuplicateSourceName ->
+                KOMMException("There are more than one property with the same name ${diagnostic.name} from source ${diagnostic.owner.simpleName}.")
+            is Diagnostic.EmbeddedSourceMissing ->
+                KOMMException("There is no embedded mapping source ${diagnostic.name} property from source ${diagnostic.owner.simpleName}.")
+            is Diagnostic.EmbeddedSourceNotProperty ->
+                KOMMException("Embedded mapping source ${diagnostic.name} from source ${diagnostic.owner.simpleName} is not a property.")
+            is Diagnostic.EmbeddedSourceNotClass ->
+                KOMMException("Embedded mapping source ${diagnostic.name} from source ${diagnostic.owner.simpleName} is not a class.")
+            is Diagnostic.AmbiguousEmbeddedSource ->
+                KOMMException(
+                    "There are more than one embedded property with the same name ${diagnostic.name}: ${
+                        diagnostic.candidates.joinToString { getSourceAccessName(it) }
+                    }."
+                )
+            is Diagnostic.NoMapping -> {
+                val destinationName = diagnostic.slot.name
+                if (destinationName == diagnostic.sourceName) {
+                    KOMMException("There is no mapping for $destinationName property! You can use @${MapDefault::class.simpleName} or name support annotations (e.g. @${MapName::class.simpleName} etc.).")
+                } else {
+                    KOMMException("There is no mapping for $destinationName property! It seems you specify bad name (${diagnostic.sourceName}) into name support annotation (e.g. @${MapName::class.simpleName} etc.).")
+                }
+            }
+            is Diagnostic.AutoCastDisabled ->
+                KOMMCastException("AutoCast is turned off! You have to use @${MapConvert::class.simpleName} annotation to cast (${diagnostic.slot.name}: ${diagnostic.slot.type.handle}) from (${getSourceAccessName(diagnostic.source)}: ${diagnostic.source.ref.property.type.handle}).")
+            is Diagnostic.NotNullAssertionNotAllowed ->
+                KOMMCastException("Auto Not-Null Assertion is not allowed! You have to use @${NullSubstitute::class.simpleName} annotation for ${diagnostic.slot.name} property.")
+            is Diagnostic.NoSourceForRule ->
+                KOMMException("There is no source property ${diagnostic.sourceName} for ${diagnostic.slot.name} property.")
+            is Diagnostic.IgnoredWithoutDefault ->
+                KOMMException("There is no default value for ignored ${diagnostic.slot.name} property.")
+            is Diagnostic.RedundantNullSubstitute ->
+                KOMMException("@${NullSubstitute::class.simpleName} is redundant for ${diagnostic.slot.name} property.")
         }
     }
 
-    private data class EmbeddedSourceProperty(
-        val embeddedProperty: KSPropertyDeclaration?,
-        val sourceProperty: KSDeclaration
-    ) {
-        val isNullable: Boolean
-            get() = isNullable(sourceProperty) || embeddedProperty?.let(::isNullable) ?: false
+    private val KSPropertyDeclaration.hasNullSubstitute
+        get() = annotations.any { it.shortName.asString() == NullSubstitute::class.simpleName }
+
+    /** Annotations of a destination property. They are read only when the planner asks, in the order it asks. */
+    private inner class DestinationRules(private val destination: KSPropertyDeclaration) : SlotRules {
+
+        override val explicit: Any? by lazy {
+            propertyAnnotationFinder.findResolver(destination)
+                ?: classAnnotationFinder.findTargetDefaultResolver(destination)
+        }
+
+        override val sourceName: String by lazy { getMapName(destination) }
+
+        override val member = if (direction == KOMMVisitor.Direction.From) PropertyRules(destination) else null
+    }
+
+    /** Annotations about the source value: on the destination property (map from) or on the source property (map to). */
+    private inner class PropertyRules(private val property: KSPropertyDeclaration) : MemberRules {
+
+        override val converter: Any? by lazy { propertyAnnotationFinder.findConverter(property) }
+
+        override val castFunction by lazy {
+            propertyAnnotationFinder.findFunction(property)?.let { CastFunction(it.first, it.second) }
+        }
+
+        override val nullSubstitute: Any? by lazy { propertyAnnotationFinder.findSubstituteResolver(property) }
     }
 }
