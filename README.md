@@ -48,6 +48,11 @@ The **Kotlin Object Multiplatform Mapper** provides you a possibility to generat
       * [JVM project](#jvm-project-3)
       * [Multiplatform project](#multiplatform-project-2)
     * [Usage](#usage-2)
+* [Builder DSL (compiler plugin)](#builder-dsl-compiler-plugin)
+  * [Add](#add-with-gradle-4)
+  * [Usage](#usage-3)
+  * [Rules](#rules)
+  * [Limitations](#limitations)
 ---
 
 ## Features
@@ -1072,3 +1077,89 @@ fun SourceObject.toDestinationObject(): toDestinationObject = toDestinationObjec
     else null) ?: DirectionResolver(null).resolve()
 )
 ```
+
+## Builder DSL (compiler plugin)
+Annotations get hard to read when a class is mapped from several sources or needs many converters.
+The builder DSL declares a mapping apart from the classes: a Kotlin compiler plugin replaces every `mapper { }` call with the mapping function.
+It follows the same rules as the annotations (name matching, type cast, embedded sources, null substitutes), and both can be used in one project.
+
+The compiler plugin is experimental and works with Kotlin **2.4.0** only: a compiler plugin has to be built for the exact version of the compiler.
+
+### Add with Gradle
+The Gradle plugin adds the compiler plugin and the `komm-dsl` library to JVM and Multiplatform projects.
+
+```kotlin
+plugins {
+    id("com.ucasoft.komm") version "0.81.7"
+}
+
+komm {
+    // Print where every property of each mapper comes from (run Gradle with --info to see it)
+    dump.set(true)
+}
+```
+
+### Usage
+#### Classes declaration
+```kotlin
+data class SourceObject(
+    val id: Int?,
+    val userName: String,
+    val count: Int,
+    val categoryId: Long,
+    val details: Details
+)
+
+data class Details(val description: String)
+
+data class DestinationObject(
+    val id: Int,
+    val name: String,
+    val count: String,
+    val category: Category?,
+    val description: String,
+    val comment: String = ""
+)
+
+class Lookup(val categories: Map<Long, Category>)
+```
+#### Mapper declaration
+```kotlin
+val toDestinationObject = mapper<SourceObject, DestinationObject, Lookup> {
+    DestinationObject::id ifNull { -1 }
+    DestinationObject::name from SourceObject::userName
+    DestinationObject::category from { categories[it.categoryId] }
+    embedded(SourceObject::details)
+}
+
+val destination = toDestinationObject(source, Lookup(categories))
+```
+The result is a plain function: `(SourceObject, Lookup) -> DestinationObject`. Without a context it is `mapper<SourceObject, DestinationObject> { }` and `(SourceObject) -> DestinationObject`.
+
+### Rules
+Every constructor parameter and every public mutable property of the destination gets its value from the first rule which fits:
+
+| Rule | Meaning | Annotation |
+|---|---|---|
+| `Destination::a from { ... }` | Always computed. `this` is the context, `it` is the source | `@MapConvert`, `@MapDefault` |
+| `Destination::a from Source::b` | Taken from a source property with another name | `@MapName` |
+| `Destination::a ifNull { ... }` | Computed only when the source property is null. It can follow `from Source::b` | `@NullSubstitute` |
+| `ignore(Destination::a)` | Left to its default value or initializer | |
+| | Same-named property of the source (Java getters are accepted) | |
+| `embedded(Source::b)` | Same-named property of an embedded source. A property of the source itself wins | `@MapEmbedded` |
+| | A constructor parameter without a source keeps its default value | |
+
+Anything else is a compilation error at the line of the rule (or of the mapper).
+
+`tryAutoCast` and `allowNotNullAssertion` are arguments of `mapper` with the same meaning as in `MapConfiguration`:
+
+```kotlin
+val toDestinationObject = mapper<SourceObject, DestinationObject>(allowNotNullAssertion = true) {
+    // ...
+}
+```
+
+### Limitations
+* The rules have to be written in place, as a plain list: nothing inside `mapper { }` is executed.
+* Auto cast uses `to<Type>()` members and the extensions of `kotlin`, `kotlin.text` and `kotlin.collections` without type parameters. Use `from { }` for anything else.
+* There is no equivalent of the KSP plugins (iterable, enum, exposed), of `@MapFunction` and of the `to` direction yet.
