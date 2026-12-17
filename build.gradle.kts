@@ -12,7 +12,7 @@ tasks.wrapper {
 allprojects {
     group = "com.ucasoft.komm"
 
-    version = "0.81.7"
+    version = "0.85.6"
 
     repositories {
         mavenCentral()
