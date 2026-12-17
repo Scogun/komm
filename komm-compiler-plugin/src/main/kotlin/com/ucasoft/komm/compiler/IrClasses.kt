@@ -17,6 +17,7 @@ import org.jetbrains.kotlin.ir.declarations.IrDeclarationWithVisibility
 import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
+import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.symbols.IrTypeParameterSymbol
 import org.jetbrains.kotlin.ir.types.IrSimpleType
 import org.jetbrains.kotlin.ir.types.IrType
@@ -164,6 +165,17 @@ internal class IrClasses(private val context: IrPluginContext, private val file:
         return irClass.typeParameters.zip(arguments)
             .mapNotNull { (parameter, argument) -> argument.typeOrNull?.let { parameter.symbol to it } }
             .toMap()
+    }
+
+    /** The type as its super type, whose class is the one to find: `Iterable<Int>` which `Set<Int>` is. */
+    fun findSuperType(type: IrType, isFound: (IrClassSymbol) -> Boolean): IrSimpleType? {
+        val irClass = type.classOrNull?.owner ?: return null
+        if (isFound(irClass.symbol)) {
+            return type as? IrSimpleType
+        }
+        val typeArguments = getTypeArguments(irClass, type)
+
+        return irClass.superTypes.firstNotNullOfOrNull { findSuperType(it.substitute(typeArguments), isFound) }
     }
 
     private fun IrClass.canBeConstructed() =

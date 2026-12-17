@@ -35,6 +35,7 @@ import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationParent
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.declarations.IrValueParameter
+import org.jetbrains.kotlin.ir.declarations.IrVariable
 import org.jetbrains.kotlin.ir.expressions.IrCall
 import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.expressions.IrStatementOrigin
@@ -71,6 +72,12 @@ internal class MapperFunctionBuilder(
 
     private val functions = mutableMapOf<ValueSource.Cast, IrSimpleFunctionSymbol>()
 
+    /** The functions of `use(...)` which the mapper calls. They are known after [prepare]. */
+    val usedFunctions = linkedSetOf<UsedFunction>()
+
+    /** The variables of the lambda which keep the functions of `use(...)`. */
+    private val usedVariables = mutableMapOf<UsedFunction, IrVariable>()
+
     private lateinit var function: IrSimpleFunction
     private lateinit var sourceParameter: IrValueParameter
     private var contextParameter: IrValueParameter? = null
@@ -91,6 +98,7 @@ internal class MapperFunctionBuilder(
             val cast = value as? ValueSource.Cast ?: (value as? ValueSource.NullSubstitute)?.inner as? ValueSource.Cast
             val options = getCastOptions(slot.slot)
             val conversion = (cast?.kind as? CastKind.Plugin)?.handle as Conversion?
+            usedFunctions.addAll(conversion?.functions.orEmpty())
             val splitsOrJoins = conversion is Conversion.Join || conversion == Conversion.Split ||
                     (conversion as? Conversion.Chain)?.steps?.first() == Conversion.Split
             if (options?.unknown != null && conversion !is Conversion.EnumByName) {
@@ -162,6 +170,8 @@ internal class MapperFunctionBuilder(
             .filter { it.source != ValueSource.Skip }
             .partition { it.slot.isCtorParam }
         function.body = DeclarationIrBuilder(context, function.symbol, call.startOffset, call.endOffset).irBlockBody {
+            // A function is taken once, and when the mapper is called: another mapper can be declared after this one.
+            usedFunctions.forEach { usedVariables[it] = irTemporary(it.handle.patchDeclarationParents(function), "use") }
             val constructorCall = irCallConstructor(
                 constructor.symbol,
                 (destinationType as? IrSimpleType)?.arguments.orEmpty().mapNotNull { it.typeOrNull }
@@ -273,6 +283,17 @@ internal class MapperFunctionBuilder(
             conversion.typeArguments.forEachIndexed { index, type -> typeArguments[index] = type }
             arguments[0] = value
         }
+        is Conversion.Use -> {
+            val used = conversion.function
+            irCall(used.invoke, used.returnType).apply {
+                val values = listOf(value, getContext())
+                arguments[0] = irGet(usedVariables.getValue(used))
+                arguments[1] = if (used.contextFirst) values[1] else values[0]
+                if (used.contextType != null) {
+                    arguments[2] = if (used.contextFirst) values[0] else values[1]
+                }
+            }
+        }
         is Conversion.Chain -> conversion.steps.fold(value) { result, step -> convert(step, result, slot, options) }
         is Conversion.Each -> irCall(conversions.map, context.irBuiltIns.listClass.typeWith(conversion.resultElementType)).apply {
             typeArguments[0] = conversion.elementType
@@ -351,10 +372,13 @@ internal class MapperFunctionBuilder(
         val invoke = type.classOrNull!!.owner.functions.first { it.name.asString() == "invoke" }
         return irCall(invoke.symbol, type.arguments.last().typeOrNull ?: context.irBuiltIns.anyNType).apply {
             arguments[0] = handle.patchDeclarationParents(function)
-            arguments[1] = contextParameter?.let { irGet(it) } ?: irGetObject(context.irBuiltIns.unitClass)
+            arguments[1] = getContext()
             arguments[2] = irGet(sourceParameter)
         }
     }
+
+    private fun IrBuilderWithScope.getContext() =
+        contextParameter?.let { irGet(it) } ?: irGetObject(context.irBuiltIns.unitClass)
 
     private companion object {
         const val DEFAULT_DELIMITER = ", "

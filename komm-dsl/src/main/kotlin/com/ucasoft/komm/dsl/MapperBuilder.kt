@@ -111,6 +111,24 @@ class RulesBuilder<P, S, D, C> private constructor() {
      */
     fun embedded(vararg sources: KProperty1<P, *>): Unit = pluginIsRequired()
 
+    /**
+     * Converts values with the given functions, which other mappers are: a value which does not fit a property
+     * goes through the function which takes its type and returns the type of the property.
+     * The elements of a collection are converted in the same way.
+     *
+     * ```
+     * val toAddress = mapper<Address, AddressDto>()
+     * val toOrder = mapper<Order, OrderDto> {
+     *     use(toAddress)
+     * }
+     * ```
+     *
+     * A function takes a value, or a value and the context of this mapper:
+     * `(Value) -> Result`, `(Value, C) -> Result` or `C.(Value) -> Result`. It is not given a null value.
+     * A function wins over the conversions which the plugin does by itself, and it works when `tryAutoCast` is off.
+     */
+    fun use(vararg functions: Function<*>): Unit = pluginIsRequired()
+
     /** Leaves the properties to their default values or initializers. */
     fun ignore(vararg properties: KProperty1<D, *>): Unit = pluginIsRequired()
 }

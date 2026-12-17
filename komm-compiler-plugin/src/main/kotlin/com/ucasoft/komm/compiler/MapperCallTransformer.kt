@@ -77,8 +77,12 @@ internal class MapperCallTransformer(
             return null
         }
 
-        val conversions = Conversions(context, classes, file, allowNotNullAssertion)
+        val used = UsedFunctionsReader(context, classes, reporter, contextType).read(rules.used)
+        val conversions = Conversions(context, classes, file, allowNotNullAssertion, used)
         val types = object : TypeRelations by classes {
+
+            override fun findDeclaredCast(from: TypeInfo, to: TypeInfo) =
+                with(classes) { conversions.findDeclared(from.irType, to.irType) }
 
             override fun findCast(from: TypeInfo, to: TypeInfo) =
                 with(classes) { conversions.findBuiltIn(from.irType, to.irType) }
@@ -122,6 +126,7 @@ internal class MapperCallTransformer(
         if (reporter.hasErrors) {
             return null
         }
+        (used - builder.usedFunctions).forEach { reporter.warning(it.handle, "${it.name} of use(...) converts nothing.") }
 
         return builder.build(plan, destination, parent)
     }

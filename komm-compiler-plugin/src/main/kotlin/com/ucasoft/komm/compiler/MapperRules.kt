@@ -57,6 +57,8 @@ private fun IrCall.getArgument(kind: IrParameterKind) =
 internal class MapperRules(
     val overrides: Map<String, Override> = emptyMap(),
     val embedded: List<String> = emptyList(),
+    /** The functions given to `use(...)`: values of function types. */
+    val used: List<IrExpression> = emptyList(),
     /** The rule of a destination property, to report problems at its line. */
     val elements: Map<String, IrElement> = emptyMap()
 )
@@ -65,11 +67,12 @@ internal class MapperRulesReader(private val reporter: Reporter) {
 
     private val overrides = linkedMapOf<String, Override>()
     private val embedded = mutableListOf<String>()
+    private val used = mutableListOf<IrExpression>()
     private val elements = mutableMapOf<String, IrElement>()
 
     fun read(block: IrFunctionExpression): MapperRules {
         block.function.body?.statements?.forEach { read(it.unwrap(), block.function) }
-        return MapperRules(overrides, embedded, elements)
+        return MapperRules(overrides, embedded, used, elements)
     }
 
     private fun read(statement: IrStatement, block: IrSimpleFunction) {
@@ -78,7 +81,7 @@ internal class MapperRulesReader(private val reporter: Reporter) {
         }
         val call = (statement as? IrCall)?.takeIf { it.symbol.owner.isBuilderFunction() }
         if (call == null) {
-            reporter.error(statement, "Only mapping rules (from, ifNull, ifUnknown, delimiter, embedded, ignore) are allowed inside mapper { }.")
+            reporter.error(statement, "Only mapping rules (from, ifNull, ifUnknown, delimiter, embedded, use, ignore) are allowed inside mapper { }.")
             return
         }
 
@@ -95,6 +98,13 @@ internal class MapperRulesReader(private val reporter: Reporter) {
                     reporter.error(call, "'$it' is embedded more than once.")
                 } else {
                     embedded.add(it)
+                }
+            }
+            "use" -> (value as? IrVararg)?.elements.orEmpty().forEach {
+                if (it is IrExpression) {
+                    getHandle(it, block)?.let(used::add)
+                } else {
+                    reporter.error(it, "The functions of use(...) have to be given one by one, without *.")
                 }
             }
             "ignore" -> getPropertyNames(value).forEach { add(it, call, Override(ignore = true)) }

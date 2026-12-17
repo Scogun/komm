@@ -8,9 +8,7 @@ import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.expressions.IrExpression
-import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
-import org.jetbrains.kotlin.ir.types.IrSimpleType
 import org.jetbrains.kotlin.ir.types.IrType
 import org.jetbrains.kotlin.ir.types.classOrNull
 import org.jetbrains.kotlin.ir.types.isString
@@ -38,6 +36,10 @@ internal sealed class Conversion : DescribedCast {
     open val problem: String?
         get() = null
 
+    /** The functions of `use(...)` which the conversion calls. */
+    open val functions: List<UsedFunction>
+        get() = emptyList()
+
     /** The value fits as it is. */
     object Identity : Conversion() {
 
@@ -52,6 +54,15 @@ internal sealed class Conversion : DescribedCast {
     ) : Conversion() {
 
         override fun describe(value: String, safeCall: Boolean) = "$value${dot(safeCall)}${function.owner.name}()"
+    }
+
+    /** `function(value)`: a function of `use(...)`. */
+    class Use(val function: UsedFunction) : Conversion() {
+
+        override val functions = listOf(function)
+
+        override fun describe(value: String, safeCall: Boolean) =
+            if (safeCall) "$value?.let { ${function.describe("it")} }" else function.describe(value)
     }
 
     /** The constant with the same name. [unknown] constants of the source have none. */
@@ -70,6 +81,9 @@ internal sealed class Conversion : DescribedCast {
 
     /** `value.map { element(it) }` */
     class Each(val element: Conversion, val elementType: IrType, val resultElementType: IrType) : Conversion() {
+
+        override val functions
+            get() = element.functions
 
         override fun describe(value: String, safeCall: Boolean) =
             "$value${dot(safeCall)}map { ${element.describe("it", false)} }"
@@ -90,17 +104,24 @@ internal sealed class Conversion : DescribedCast {
     /** An element which can be null: it is converted when it is not null, or it is asserted to be not null first. */
     class Nullable(val inner: Conversion, val assert: Boolean) : Conversion() {
 
+        override val functions
+            get() = inner.functions
+
         override fun describe(value: String, safeCall: Boolean) =
             if (assert) inner.describe("$value!!", false) else inner.describe(value, true)
     }
 
     class Chain(val steps: List<Conversion>) : Conversion() {
 
+        override val functions
+            get() = steps.flatMap { it.functions }
+
         override fun describe(value: String, safeCall: Boolean) =
             steps.fold(value) { result, step -> step.describe(result, safeCall) }
     }
 
-    class Failed(override val problem: String) : Conversion() {
+    /** The [functions] are the ones of `use(...)` because of which there is no conversion. */
+    class Failed(override val problem: String, override val functions: List<UsedFunction> = emptyList()) : Conversion() {
 
         override fun describe(value: String, safeCall: Boolean) = "<unresolved>"
     }
@@ -109,7 +130,7 @@ internal sealed class Conversion : DescribedCast {
 }
 
 /**
- * Finds the conversions which the plugin knows by itself:
+ * Finds the conversions which the functions of `use(...)` do, and the ones which the plugin knows by itself:
  * - an enum into another enum by the names of constants;
  * - a collection into another collection, with its elements converted;
  * - a collection into a string and back;
@@ -119,7 +140,8 @@ internal class Conversions(
     private val context: IrPluginContext,
     private val classes: IrClasses,
     private val file: IrFile,
-    private val allowNotNullAssertion: Boolean
+    private val allowNotNullAssertion: Boolean,
+    private val used: List<UsedFunction> = emptyList()
 ) {
 
     private val finder = context.finderForSource(file)
@@ -140,6 +162,24 @@ internal class Conversions(
                 delimiters?.varargElementType?.isString() == true
             }
             ?: error("kotlin.text.split(vararg String) is not found")
+    }
+
+    /**
+     * A conversion of a property which the functions of `use(...)` do: of its value, or of the elements of its value.
+     * It is null when they do not convert the types.
+     */
+    fun findDeclared(from: IrType, to: IrType): Conversion? {
+        val source = from.makeNotNull()
+        val destination = to.makeNotNull()
+        if (used.isEmpty() || classes.isSubtype(source, destination)) {
+            return null
+        }
+        findUsed(source, to)?.let { return it }
+        val sourceElement = getElementType(source) ?: return null
+        val destinationElement = getElementType(destination) ?: return null
+
+        return getCollection(source, sourceElement, destination, destinationElement, emptyList())
+            .takeIf { it.functions.isNotEmpty() }
     }
 
     /**
@@ -192,11 +232,16 @@ internal class Conversions(
             ?.symbol
     }
 
-    /** A conversion of a not null value which is not a property: an element of a collection. */
-    private fun find(from: IrType, to: IrType): Conversion {
+    /**
+     * A conversion of a not null value which is not a property: an element of a collection.
+     * The [destination] can be null, when the element of the result can: a function of `use(...)` can return null then.
+     */
+    private fun find(from: IrType, destination: IrType): Conversion {
+        val to = destination.makeNotNull()
         if (classes.isSubtype(from, to)) {
             return Conversion.Identity
         }
+        findUsed(from, destination)?.let { return it }
         val builtIn = findBuiltIn(from, to)
         if (builtIn is Conversion.EnumByName && builtIn.unknown.isNotEmpty()) {
             return Conversion.Failed(describeUnknown(builtIn))
@@ -211,12 +256,26 @@ internal class Conversions(
     }
 
     private fun getElement(from: IrType, to: IrType): Conversion {
-        val conversion = find(from.makeNotNull(), to.makeNotNull())
+        val conversion = find(from.makeNotNull(), to)
         return when {
             conversion is Conversion.Failed || !classes.isNullable(from) -> conversion
             classes.isNullable(to) -> if (conversion == Conversion.Identity) conversion else Conversion.Nullable(conversion, false)
             allowNotNullAssertion -> Conversion.Nullable(conversion, true)
             else -> Conversion.Failed("${from.render()} can be null, but ${to.render()} can not")
+        }
+    }
+
+    /** The function of `use(...)` which takes a value of the [from] type and returns a value which fits the [to] type. */
+    private fun findUsed(from: IrType, to: IrType): Conversion? {
+        val functions = used.filter { classes.isSubtype(from, it.parameterType) && classes.isSubtype(it.returnType, to) }
+        return when (functions.size) {
+            0 -> null
+            1 -> Conversion.Use(functions.single())
+            else -> Conversion.Failed(
+                "more than one function of use(...) converts ${from.render()} to ${to.render()} " +
+                        "(${functions.joinToString { it.name }})",
+                functions
+            )
         }
     }
 
@@ -296,19 +355,10 @@ internal class Conversions(
     }
 
     /** `T` of `Iterable<T>` which the type is, or null when it is not an `Iterable`. */
-    private fun getElementType(type: IrType): IrType? = findSuperType(type, iterableClass)?.arguments?.singleOrNull()?.let {
-        classes.withoutFlexibleNullability(it.typeOrNull ?: context.irBuiltIns.anyNType)
-    }
-
-    private fun findSuperType(type: IrType, superClass: IrClassSymbol): IrSimpleType? {
-        val irClass = type.classOrNull?.owner ?: return null
-        if (irClass.symbol == superClass) {
-            return type as? IrSimpleType
+    private fun getElementType(type: IrType): IrType? =
+        classes.findSuperType(type) { it == iterableClass }?.arguments?.singleOrNull()?.let {
+            classes.withoutFlexibleNullability(it.typeOrNull ?: context.irBuiltIns.anyNType)
         }
-        val typeArguments = classes.getTypeArguments(irClass, type)
-
-        return irClass.superTypes.firstNotNullOfOrNull { findSuperType(it.substitute(typeArguments), superClass) }
-    }
 
     /** `LEFT of test.Side has no constant with the same name in test.Direction` */
     fun describeUnknown(conversion: Conversion.EnumByName): String {

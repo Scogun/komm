@@ -366,7 +366,7 @@ internal class MapperErrorTests : MapperCompilationTests() {
                 println("mapping")
             }
             """,
-            "Only mapping rules (from, ifNull, ifUnknown, delimiter, embedded, ignore) are allowed inside mapper { }.",
+            "Only mapping rules (from, ifNull, ifUnknown, delimiter, embedded, use, ignore) are allowed inside mapper { }.",
             "println"
         )
     }
