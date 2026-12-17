@@ -13,6 +13,7 @@ kotlin {
         commonMain {
             dependencies {
                 implementation(project(":komm-annotations"))
+                implementation(project(":komm-dsl"))
                 implementation(project(":komm-plugins-enum"))
             }
         }
@@ -26,6 +27,8 @@ kotlin {
 }
 
 dependencies {
+    // In a regular project the Gradle plugin `com.ucasoft.komm` adds the compiler plugin and `komm-dsl`.
+    add("kotlinCompilerPluginClasspath", project(":komm-compiler-plugin"))
     add("kspJvm", project(":komm-plugins-enum"))
     add("kspJvm", project(":komm-plugins-exposed"))
     add("kspJvm", project(":komm-plugins-iterable"))

@@ -5,6 +5,8 @@ import kotlinx.browser.document
 fun main () {
     document.body!!.innerText = listOf(
         SourceObject().toDestinationObject(),
-        EmbeddedSourceObject(EmbeddedDetails(1L, "Main"), "Embedded sample").toEmbeddedDestinationObject()
+        EmbeddedSourceObject(EmbeddedDetails(1L, "Main"), "Embedded sample").toEmbeddedDestinationObject(),
+        toBuilderDestinationObject(SourceObject()),
+        embeddedToDestinationObject(EmbeddedSourceObject(EmbeddedDetails(2L, "Builder"), "Embedded sample"))
     ).joinToString(separator = "\n")
 }
