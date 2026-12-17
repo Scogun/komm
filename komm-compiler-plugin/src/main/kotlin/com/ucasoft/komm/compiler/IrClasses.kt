@@ -5,11 +5,14 @@ import com.ucasoft.komm.logic.PropertyInfo
 import com.ucasoft.komm.logic.TypeInfo
 import com.ucasoft.komm.logic.TypeRelations
 import org.jetbrains.kotlin.backend.common.extensions.IrPluginContext
+import org.jetbrains.kotlin.descriptors.ClassKind
 import org.jetbrains.kotlin.descriptors.DescriptorVisibilities
 import org.jetbrains.kotlin.descriptors.DescriptorVisibility
+import org.jetbrains.kotlin.descriptors.Modality
 import org.jetbrains.kotlin.ir.declarations.IrClass
 import org.jetbrains.kotlin.ir.declarations.IrConstructor
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationWithVisibility
+import org.jetbrains.kotlin.ir.declarations.IrFile
 import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.symbols.IrTypeParameterSymbol
@@ -36,13 +39,14 @@ import org.jetbrains.kotlin.ir.util.substitute
 import org.jetbrains.kotlin.name.StandardClassIds
 
 /**
- * Describes IR classes to `komm-logic`. Handles:
+ * Describes IR classes to `komm-logic` for a mapper declared in [file]. The classes are recorded as used by the file,
+ * so that an incremental compilation compiles the mapper again when they change. Handles:
  * - [TypeInfo.handle] is the [IrType];
  * - a source [PropertyInfo.handle] is the getter ([IrSimpleFunction]);
  * - a destination [PropertyInfo.handle] is the constructor parameter or the setter;
  * - a destination [ClassInfo.handle] is the [IrConstructor].
  */
-internal class IrClasses(context: IrPluginContext) : TypeRelations {
+internal class IrClasses(private val context: IrPluginContext, private val file: IrFile) : TypeRelations {
 
     private val typeSystem = IrTypeSystemContextImpl(context.irBuiltIns)
 
@@ -65,6 +69,7 @@ internal class IrClasses(context: IrPluginContext) : TypeRelations {
     /** Readable properties of the class. For a Java class its getters are properties too. */
     fun getSourceInfo(type: IrType): ClassInfo? {
         val irClass = type.classOrNull?.owner ?: return null
+        context.recordLookup(irClass, file)
         val typeArguments = getTypeArguments(irClass, type)
         val properties = irClass.properties.mapNotNull { property ->
             val getter = property.getter?.takeIf { it.isAccessibleMember() } ?: return@mapNotNull null
@@ -90,7 +95,8 @@ internal class IrClasses(context: IrPluginContext) : TypeRelations {
 
     /** Constructor parameters and mutable properties of the class, or null when it has no usable constructor. */
     fun getDestinationInfo(type: IrType): ClassInfo? {
-        val irClass = type.classOrNull?.owner ?: return null
+        val irClass = type.classOrNull?.owner?.takeIf { it.canBeConstructed() } ?: return null
+        context.recordLookup(irClass, file)
         val constructor = (irClass.primaryConstructor ?: irClass.constructors.singleOrNull())
             ?.takeIf { it.visibility.isAccessible(irClass) }
             ?: return null
@@ -135,6 +141,9 @@ internal class IrClasses(context: IrPluginContext) : TypeRelations {
             .mapNotNull { (parameter, argument) -> argument.typeOrNull?.let { parameter.symbol to it } }
             .toMap()
     }
+
+    private fun IrClass.canBeConstructed() =
+        kind == ClassKind.CLASS && !isInner && modality != Modality.ABSTRACT && modality != Modality.SEALED
 
     /** A member which is read as `receiver.member` (or `receiver.member()`) from the module being compiled. */
     private fun IrSimpleFunction.isAccessibleMember(regularParameters: Int = 0) =

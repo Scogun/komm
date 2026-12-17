@@ -231,7 +231,47 @@ internal class MapperErrorTests : MapperCompilationTests() {
 
             val toDestination = mapper<Source, Destination>()
             """,
-            "The destination of a mapper has to be a class with an accessible constructor."
+            "The destination of a mapper has to be a class which can be created with an accessible constructor."
+        )
+    }
+
+    @Test
+    fun abstractDestinationFails() {
+        fails(
+            """
+            data class Source(val id: Int)
+            abstract class Destination(val id: Int)
+
+            val toDestination = mapper<Source, Destination>()
+            """,
+            "The destination of a mapper has to be a class which can be created with an accessible constructor."
+        )
+    }
+
+    @Test
+    fun typeParameterAsSourceFails() {
+        fails(
+            """
+            data class Destination(val id: Int)
+
+            fun <S> create() = mapper<S, Destination>()
+            """,
+            "The source of a mapper has to be a class."
+        )
+    }
+
+    @Test
+    fun ruleWhichUsesBuilderFails() {
+        fails(
+            """
+            data class Source(val id: Int)
+            data class Destination(val id: Int, val name: String = "")
+
+            val toDestination = mapper<Source, Destination> {
+                Destination::id from { ignore(Destination::name); 1 }
+            }
+            """,
+            "A value of a rule can not use the mapper builder."
         )
     }
 

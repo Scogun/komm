@@ -21,8 +21,6 @@ internal class MapperCallTransformer(
     private val dump: Boolean
 ) : IrElementTransformerVoidWithContext() {
 
-    private val classes = IrClasses(context)
-
     override fun visitCall(expression: IrCall): IrExpression {
         val call = super.visitCall(expression)
         if (call !is IrCall || !call.symbol.owner.isMapperFunction()) {
@@ -34,6 +32,7 @@ internal class MapperCallTransformer(
 
     private fun generate(call: IrCall, parent: IrDeclarationParent): IrExpression? {
         val reporter = Reporter(messageCollector, currentFile)
+        val classes = IrClasses(context, currentFile)
         val sourceType = call.typeArguments[0]!!
         val destinationType = call.typeArguments[1]!!
         val contextType = call.typeArguments.getOrNull(2)
@@ -54,7 +53,7 @@ internal class MapperCallTransformer(
         }
         val destination = classes.getDestinationInfo(destinationType)
         if (destination == null) {
-            reporter.error(call, "The destination of a mapper has to be a class with an accessible constructor.")
+            reporter.error(call, "The destination of a mapper has to be a class which can be created with an accessible constructor.")
         }
         if (source == null || destination == null || tryAutoCast == null || allowNotNullAssertion == null) {
             return null
