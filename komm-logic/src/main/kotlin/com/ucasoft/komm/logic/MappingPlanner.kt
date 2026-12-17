@@ -128,7 +128,7 @@ class MappingPlanner(
             return ValueSource.Unresolved
         }
 
-        if (!canMapNullableSource(slot, source, sourceIsNullable)) {
+        if (!useSafeAccess && !canMapNullableSource(slot, source, sourceIsNullable)) {
             report(Diagnostic.NotNullAssertionNotAllowed(slot, direct))
             return ValueSource.Unresolved
         }
