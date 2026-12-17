@@ -93,7 +93,7 @@ plugins {
     id("com.google.devtools.ksp") version "2.3.9"
 }
 
-val kommVersion = "0.81.7"
+val kommVersion = "0.85.6"
 
 dependencies {
     implementation("com.ucasoft.komm:komm-annotations:$kommVersion")
@@ -108,7 +108,7 @@ plugins {
     id("com.google.devtools.ksp") version "2.3.9"
 }
 
-val kommVersion = "0.81.7"
+val kommVersion = "0.85.6"
 
 kotlin {
     jvm {
@@ -825,7 +825,7 @@ plugins {
     id("com.google.devtools.ksp") version "2.3.9"
 }
 
-val kommVersion = "0.81.7"
+val kommVersion = "0.85.6"
 
 dependencies {
     implementation("com.ucasoft.komm:komm-annotations:$kommVersion")
@@ -839,7 +839,7 @@ plugins {
     id("com.google.devtools.ksp") version "2.3.9"
 }
 
-val kommVersion = "0.81.7"
+val kommVersion = "0.85.6"
 
 //...
 
@@ -906,7 +906,7 @@ plugins {
     id("com.google.devtools.ksp") version "2.3.9"
 }
 
-val kommVersion = "0.81.7"
+val kommVersion = "0.85.6"
 
 dependencies {
     implementation("com.ucasoft.komm:komm-annotations:$kommVersion")
@@ -955,7 +955,7 @@ plugins {
     id("com.google.devtools.ksp") version "2.3.9"
 }
 
-val kommVersion = "0.81.7"
+val kommVersion = "0.85.6"
 
 dependencies {
     implementation("com.ucasoft.komm:komm-annotations:$kommVersion")
@@ -969,7 +969,7 @@ plugins {
     id("com.google.devtools.ksp") version "2.3.9"
 }
 
-val kommVersion = "0.81.7"
+val kommVersion = "0.85.6"
 
 //...
 

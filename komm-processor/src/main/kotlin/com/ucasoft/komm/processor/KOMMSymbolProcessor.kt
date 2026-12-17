@@ -1,5 +1,6 @@
 package com.ucasoft.komm.processor
 
+import com.google.devtools.ksp.ApiFeatures
 import com.google.devtools.ksp.processing.*
 import com.google.devtools.ksp.symbol.*
 import com.google.devtools.ksp.validate
@@ -15,6 +16,7 @@ import kotlin.reflect.KClass
 
 class KOMMSymbolProcessor(
     private val codeGenerator: CodeGenerator,
+    override val apiFeatures: ApiFeatures,
     private val logger: KSPLogger,
     private val options: Map<String, String>
 ) : SymbolProcessor {
@@ -50,21 +52,28 @@ class KOMMSymbolProcessor(
             file.writeTo(codeGenerator, true, classDeclarations.mapNotNull { it.containingFile })
         }
 
-        return symbols.filterNot { it.validate() }
+        return symbols.filterNot { it.validate(apiFeatures = apiFeatures) }
     }
 
     private fun loadPlugins(): Map<KClass<out KOMMPlugin>, List<Class<*>>> {
-        ClassGraph().enableClassInfo().scan().use {
-            return it.getClassesImplementing(KOMMPlugin::class.java).filterNot { it.isAbstract }
-                .map { it.interfaces.loadClasses() to it.loadClass() }.groupBy {
-                    if (it.first.contains(KOMMTypePlugin::class.java)) {
-                        KOMMTypePlugin::class
-                    } else if (it.first.contains(KOMMCastPlugin::class.java)) {
-                        KOMMCastPlugin::class
-                    } else {
-                        KOMMPlugin::class
-                    }
-                }.mapValues { it.value.map { it.second } }
+        ClassGraph().enableClasspath().enableClassInfo().scan().use {
+
+            val pluginInterfaceName = KOMMPlugin::class.java.name
+            val typePluginName = KOMMTypePlugin::class.java.name
+            val castPluginName = KOMMCastPlugin::class.java.name
+
+            return it.allClasses
+                .filter { !it.isAbstract && it.implementsInterface(pluginInterfaceName) }
+                .groupBy(
+                    keySelector = {
+                        when {
+                            it.implementsInterface(typePluginName) -> KOMMTypePlugin::class
+                            it.implementsInterface(castPluginName) -> KOMMCastPlugin::class
+                            else -> KOMMPlugin::class
+                        }
+                    },
+                    valueTransform = { Class.forName(it.name) }
+                )
         }
     }
 }

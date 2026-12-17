@@ -1,10 +1,9 @@
 name: "Publish to Maven"
 
 on:
-  workflow_dispatch:
   release:
     types:
-      - 'created'
+      - 'published'
 
 jobs:
 
@@ -12,6 +11,7 @@ jobs:
     uses: ./.github/workflows/tests.yml
     secrets: inherit
     permissions:
+      contents: read
       checks: write
       pull-requests: write
 
@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@v7
 
       - name: "Set Up JDK"
-        uses: actions/setup-java@v5
+        uses: actions/setup-java@v6
         with:
           distribution: corretto
           java-version: 20

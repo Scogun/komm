@@ -6,13 +6,13 @@ plugins {
 }
 
 tasks.wrapper {
-    gradleVersion = "9.6.1"
+    gradleVersion = "9.9.4"
 }
 
 allprojects {
     group = "com.ucasoft.komm"
 
-    version = "0.81.7"
+    version = "0.85.6"
 
     repositories {
         mavenCentral()
