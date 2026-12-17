@@ -339,6 +339,23 @@ internal class MapperErrorTests : MapperCompilationTests() {
     }
 
     @Test
+    fun referenceToPropertyOfInstanceFails() {
+        fails(
+            """
+            data class Source(val userId: Int)
+            data class Destination(val id: Int)
+
+            val first = Source(1)
+            val toDestination = mapper<Source, Destination> {
+                Destination::id from first::userId
+            }
+            """,
+            "A reference to a property of an instance can not be a source: use Type::property.",
+            "Destination::id from first::userId"
+        )
+    }
+
+    @Test
     fun otherStatementsInBlockFail() {
         fails(
             """

@@ -1,5 +1,7 @@
 package com.ucasoft.komm.compiler
 
+import com.ucasoft.komm.compiler.plugins.MapperSource
+import com.ucasoft.komm.compiler.plugins.SourceProperty
 import com.ucasoft.komm.logic.ClassInfo
 import com.ucasoft.komm.logic.PropertyInfo
 import com.ucasoft.komm.logic.TypeInfo
@@ -43,7 +45,7 @@ import org.jetbrains.kotlin.name.StandardClassIds
  * Describes IR classes to `komm-logic` for a mapper declared in [file]. The classes are recorded as used by the file,
  * so that an incremental compilation compiles the mapper again when they change. Handles:
  * - [TypeInfo.handle] is the [IrType];
- * - a source [PropertyInfo.handle] is the getter ([IrSimpleFunction]);
+ * - a source [PropertyInfo.handle] is the getter ([IrSimpleFunction]), or the [SourceProperty] of a plugin;
  * - a destination [PropertyInfo.handle] is the constructor parameter or the setter;
  * - a destination [ClassInfo.handle] is the [IrConstructor].
  */
@@ -107,6 +109,12 @@ internal class IrClasses(private val context: IrPluginContext, private val file:
         }
 
         return ClassInfo(irClass.fqName, (properties + getters).toList(), irClass)
+    }
+
+    /** The properties which a plugin reads from its source. */
+    fun getSourceInfo(source: MapperSource): ClassInfo {
+        source.dependsOn.forEach(::recordUse)
+        return ClassInfo(source.name, source.properties.map { PropertyInfo(it.name, { getTypeInfo(it.type) }, handle = it) })
     }
 
     /** Constructor parameters and mutable properties of the class, or null when it has no usable constructor. */

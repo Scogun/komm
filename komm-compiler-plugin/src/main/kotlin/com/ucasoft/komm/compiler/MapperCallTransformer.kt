@@ -1,5 +1,8 @@
 package com.ucasoft.komm.compiler
 
+import com.ucasoft.komm.compiler.plugins.KommSourcePlugin
+import com.ucasoft.komm.compiler.plugins.MapperSource
+import com.ucasoft.komm.compiler.plugins.MapperSourceException
 import com.ucasoft.komm.logic.MappingConfig
 import com.ucasoft.komm.logic.MappingSpec
 import com.ucasoft.komm.logic.Severity
@@ -20,25 +23,37 @@ import org.jetbrains.kotlin.ir.expressions.IrFunctionExpression
 internal class MapperCallTransformer(
     private val context: IrPluginContext,
     private val messageCollector: MessageCollector,
-    private val dump: Boolean
+    private val dump: Boolean,
+    private val plugins: List<KommSourcePlugin>
 ) : IrElementTransformerVoidWithContext() {
 
     override fun visitCall(expression: IrCall): IrExpression {
         val call = super.visitCall(expression)
-        if (call !is IrCall || !call.symbol.owner.isMapperFunction()) {
+        if (call !is IrCall) {
+            return call
+        }
+        val parent = currentDeclarationParent ?: currentFile
+        if (call.symbol.owner.isMapperFunction()) {
+            return generate(call, parent, null) ?: call
+        }
+        val source = try {
+            plugins.firstNotNullOfOrNull { it.getSource(call, context) } ?: return call
+        } catch (exception: MapperSourceException) {
+            Reporter(messageCollector, currentFile).error(call, exception.message ?: "The mapper can not be built.")
             return call
         }
 
-        return generate(call, currentDeclarationParent ?: currentFile) ?: call
+        return generate(call, parent, source) ?: call
     }
 
-    private fun generate(call: IrCall, parent: IrDeclarationParent): IrExpression? {
+    /** The [pluginSource] is the source of a mapper declared with a function of a plugin. */
+    private fun generate(call: IrCall, parent: IrDeclarationParent, pluginSource: MapperSource?): IrExpression? {
         val file = currentFile
         val reporter = Reporter(messageCollector, file)
         val classes = IrClasses(context, file)
-        val sourceType = call.typeArguments[0]!!
-        val destinationType = call.typeArguments[1]!!
-        val contextType = call.typeArguments.getOrNull(2)
+        val sourceType = pluginSource?.parameterType ?: call.typeArguments[0]!!
+        val destinationType = pluginSource?.destinationType ?: call.typeArguments[1]!!
+        val contextType = if (pluginSource != null) pluginSource.contextType else call.typeArguments.getOrNull(2)
 
         val tryAutoCast = getOption(call, "tryAutoCast", true, reporter)
         val allowNotNullAssertion = getOption(call, "allowNotNullAssertion", false, reporter)
@@ -50,7 +65,7 @@ internal class MapperCallTransformer(
                 return null
             }
         }
-        val source = classes.getSourceInfo(sourceType)
+        val source = if (pluginSource != null) classes.getSourceInfo(pluginSource) else classes.getSourceInfo(sourceType)
         if (source == null) {
             reporter.error(call, "The source of a mapper has to be a class.")
         }

@@ -1,5 +1,6 @@
 package com.ucasoft.komm.compiler
 
+import com.ucasoft.komm.compiler.plugins.KommSourcePlugin
 import org.jetbrains.kotlin.backend.common.extensions.IrGenerationExtension
 import org.jetbrains.kotlin.compiler.plugin.AbstractCliOption
 import org.jetbrains.kotlin.compiler.plugin.CliOption
@@ -9,6 +10,7 @@ import org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar
 import org.jetbrains.kotlin.config.CompilerConfiguration
 import org.jetbrains.kotlin.config.CompilerConfigurationKey
 import org.jetbrains.kotlin.config.messageCollector
+import java.util.ServiceLoader
 
 internal const val PLUGIN_ID = "komm"
 
@@ -21,8 +23,10 @@ class KommCompilerPluginRegistrar : CompilerPluginRegistrar() {
     override val supportsK2 = true
 
     override fun ExtensionStorage.registerExtensions(configuration: CompilerConfiguration) {
+        // The plugins are in the class path of this compiler plugin.
+        val plugins = ServiceLoader.load(KommSourcePlugin::class.java, KommSourcePlugin::class.java.classLoader).toList()
         IrGenerationExtension.registerExtension(
-            KommIrGenerationExtension(configuration.messageCollector, configuration.get(DUMP_KEY, false))
+            KommIrGenerationExtension(configuration.messageCollector, configuration.get(DUMP_KEY, false), plugins)
         )
     }
 }

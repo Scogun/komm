@@ -1,5 +1,6 @@
 package com.ucasoft.komm.compiler
 
+import com.ucasoft.komm.compiler.plugins.SourceProperty
 import com.ucasoft.komm.logic.Access
 import com.ucasoft.komm.logic.CastKind
 import com.ucasoft.komm.logic.ClassInfo
@@ -212,8 +213,11 @@ internal class MapperFunctionBuilder(
     }
 
     private fun IrBuilderWithScope.get(receiver: IrExpression, property: PropertyInfo) =
-        irCall((property.handle as IrSimpleFunction).symbol, with(classes) { property.type.irType }).apply {
-            arguments[0] = receiver
+        when (val handle = property.handle) {
+            is SourceProperty -> handle.read(this, receiver)
+            else -> irCall((handle as IrSimpleFunction).symbol, with(classes) { property.type.irType }).apply {
+                arguments[0] = receiver
+            }
         }
 
     private fun IrBuilderWithScope.assertNotNull(value: IrExpression, direct: ValueSource.Direct) =

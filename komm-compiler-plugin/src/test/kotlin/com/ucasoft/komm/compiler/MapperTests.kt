@@ -147,6 +147,26 @@ internal class MapperTests : MapperCompilationTests() {
     }
 
     @Test
+    fun takesPropertyFromSourceObject() {
+        run(
+            """
+            object Settings {
+                val title = "komm"
+                val size = 3
+            }
+            data class Destination(val name: String, val count: Int)
+
+            val toDestination = mapper<Settings, Destination> {
+                Destination::name from Settings::title
+                Destination::count from Settings::size
+            }
+
+            fun run() = toDestination(Settings)
+            """
+        ).toString().shouldBe("Destination(name=komm, count=3)")
+    }
+
+    @Test
     fun ignoredPropertyKeepsDefault() {
         run(
             """

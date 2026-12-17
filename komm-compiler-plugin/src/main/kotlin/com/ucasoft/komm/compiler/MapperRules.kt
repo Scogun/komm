@@ -17,6 +17,10 @@ import org.jetbrains.kotlin.ir.expressions.IrReturn
 import org.jetbrains.kotlin.ir.expressions.IrTypeOperator
 import org.jetbrains.kotlin.ir.expressions.IrTypeOperatorCall
 import org.jetbrains.kotlin.ir.expressions.IrVararg
+import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
+import org.jetbrains.kotlin.ir.types.IrSimpleType
+import org.jetbrains.kotlin.ir.types.classOrNull
+import org.jetbrains.kotlin.ir.types.typeOrNull
 import org.jetbrains.kotlin.ir.util.getPackageFragment
 import org.jetbrains.kotlin.ir.util.parentClassOrNull
 import org.jetbrains.kotlin.ir.util.statements
@@ -28,7 +32,7 @@ internal const val DSL_PACKAGE = "com.ucasoft.komm.dsl"
 
 internal const val MAPPER = "mapper"
 
-private const val BUILDER = "MapperBuilder"
+private const val BUILDER = "RulesBuilder"
 
 private val PROPERTY_RULES = setOf("from", "ifNull", "ifUnknown", "delimiter")
 
@@ -120,6 +124,11 @@ internal class MapperRulesReader(private val reporter: Reporter) {
                 else -> name = getPropertyName(receiver) ?: return false
             }
             if (function == "from" && value is IrPropertyReference) {
+                val receiver = value.dispatchReceiver
+                if (receiver != null && (receiver as? IrGetObjectValue)?.symbol != block.getSourceOwner()) {
+                    reporter.error(value, "A reference to a property of an instance can not be a source: use Type::property.")
+                    return false
+                }
                 sourceName = value.symbol.owner.name.asString()
                 return true
             }
@@ -143,6 +152,12 @@ internal class MapperRulesReader(private val reporter: Reporter) {
                 castOptions = if (unknown != null || delimiter != null) CastOptions(unknown, delimiter) else null
             )
         }
+    }
+
+    /** `P` of the block `RulesBuilder<P, S, D, C>.() -> Unit`: the class whose properties are the sources. */
+    private fun IrSimpleFunction.getSourceOwner(): IrClassSymbol? {
+        val builder = parameters.firstOrNull { it.kind == IrParameterKind.ExtensionReceiver }?.type as? IrSimpleType
+        return builder?.arguments?.firstOrNull()?.typeOrNull?.classOrNull
     }
 
     private fun add(name: String, element: IrElement, rule: Override) {
