@@ -112,6 +112,9 @@ internal class MappingPlannerTests {
             else -> null
         }
 
+        override fun findDeclaredCast(from: TypeInfo, to: TypeInfo): Any? =
+            if (from.fqName == ACCOUNT.fqName && to.fqName == STRING.fqName) "declared" else null
+
         override fun embeddedClass(property: PropertyInfo) =
             classes[property.type.fqName]?.let { ClassInfo(property.type.fqName, it) }
     }
@@ -355,6 +358,21 @@ internal class MappingPlannerTests {
                 classes = mapOf(ACCOUNT.fqName to listOf(source("tags", SET), source("names", SET))),
                 config = MappingConfig(allowNotNullAssertion = true),
                 expected = "tags <- account?.tags?.toList()\nnames <- account!!.names.toList()"
+            ),
+            Case(
+                "a declared cast wins over the conversion function and works when auto cast is off",
+                source = listOf(source("account", ACCOUNT), source("owner", ACCOUNT.nullable()), source("id", INT)),
+                destination = listOf(ctor("account", STRING), ctor("owner", STRING.nullable()), ctor("id", STRING)),
+                config = MappingConfig(tryAutoCast = false),
+                expected = "account <- <cast>(account)\nowner <- <cast>(owner)\nid <- <unresolved>",
+                diagnostics = listOf("AutoCastDisabled")
+            ),
+            Case(
+                "a declared cast needs a nullable source to be allowed as any other cast does",
+                source = listOf(source("account", ACCOUNT.nullable())),
+                destination = listOf(ctor("account", STRING)),
+                expected = "account <- <unresolved>",
+                diagnostics = listOf("NotNullAssertionNotAllowed")
             ),
             Case(
                 "a frontend cast is not asked when the types fit",

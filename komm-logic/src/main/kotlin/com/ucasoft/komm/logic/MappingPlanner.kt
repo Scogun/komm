@@ -126,7 +126,8 @@ class MappingPlanner(
             }
         }
 
-        if (!config.tryAutoCast) {
+        val declaredCast = types.findDeclaredCast(effectiveSourceType, destinationType)
+        if (declaredCast == null && !config.tryAutoCast) {
             report(Diagnostic.AutoCastDisabled(slot, direct))
             return ValueSource.Unresolved
         }
@@ -143,7 +144,7 @@ class MappingPlanner(
             else -> direct.access
         }
 
-        types.findCast(effectiveSourceType, destinationType)?.let {
+        (declaredCast ?: types.findCast(effectiveSourceType, destinationType))?.let {
             return ValueSource.Cast(direct, CastKind.Plugin(it, effectiveSourceType, useSafeCall, access))
         }
 

@@ -198,6 +198,12 @@ interface TypeRelations {
      */
     fun findCast(from: TypeInfo, to: TypeInfo): Any? = null
 
+    /**
+     * A cast between the types which the rules of the mapping declare, e.g. a function given to convert values.
+     * Unlike [findCast], it is not an automatic one: it is used when auto cast is off too. It wins over [findCast].
+     */
+    fun findDeclaredCast(from: TypeInfo, to: TypeInfo): Any? = null
+
     /** The class whose properties are reachable through an embedded [property], or null when its type is not a class. */
     fun embeddedClass(property: PropertyInfo): ClassInfo? = null
 }
