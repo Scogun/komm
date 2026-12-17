@@ -2,6 +2,7 @@ package com.ucasoft.komm.gradle
 
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContain
+import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.shouldBe
 import org.gradle.api.Project
 import org.gradle.api.internal.project.ProjectInternal
@@ -53,6 +54,44 @@ internal class KommGradlePluginTests {
         project.evaluate()
 
         project.dependencies("implementation").shouldBeEmpty()
+    }
+
+    @Test
+    fun exposedIsOffByDefault() {
+        val project = project("org.jetbrains.kotlin.jvm")
+        project.evaluate()
+
+        project.dependencies("implementation").shouldNotContain("com.ucasoft.komm:komm-dsl-exposed:$version")
+        project.dependencies("kotlinCompilerPluginClasspathMain")
+            .shouldNotContain("com.ucasoft.komm:komm-compiler-plugin-exposed:$version")
+    }
+
+    @Test
+    fun addsExposedPluginToJvmProject() {
+        val project = project("org.jetbrains.kotlin.jvm")
+        project.extensions.getByType(KommExtension::class.java).exposed.set(true)
+        project.evaluate()
+
+        project.dependencies("implementation").shouldContain("com.ucasoft.komm:komm-dsl-exposed:$version")
+        listOf("kotlinCompilerPluginClasspathMain", "kotlinCompilerPluginClasspathTest").forEach {
+            project.dependencies(it).shouldContain("com.ucasoft.komm:komm-compiler-plugin-exposed:$version")
+        }
+    }
+
+    @Test
+    fun addsExposedPluginToMultiplatformProject() {
+        val project = project("org.jetbrains.kotlin.multiplatform")
+        project.extensions.getByType(KotlinMultiplatformExtension::class.java).apply {
+            jvm()
+            js { nodejs() }
+        }
+        project.extensions.getByType(KommExtension::class.java).exposed.set(true)
+        project.evaluate()
+
+        project.dependencies("jvmMainImplementation").shouldContain("com.ucasoft.komm:komm-dsl-exposed:$version")
+        project.dependencies("commonMainImplementation").shouldNotContain("com.ucasoft.komm:komm-dsl-exposed:$version")
+        project.dependencies("kotlinCompilerPluginClasspathJvmMain")
+            .shouldContain("com.ucasoft.komm:komm-compiler-plugin-exposed:$version")
     }
 
     @Test
