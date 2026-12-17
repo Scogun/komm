@@ -6,6 +6,10 @@ rootProject.name = "komm"
 
 include("komm-annotations")
 
+include("komm-compiler-plugin")
+
+include("komm-dsl")
+
 include("komm-logic")
 
 include("komm-plugins-core")
