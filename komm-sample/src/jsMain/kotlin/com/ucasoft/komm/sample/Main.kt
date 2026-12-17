@@ -8,6 +8,7 @@ fun main () {
         EmbeddedSourceObject(EmbeddedDetails(1L, "Main"), "Embedded sample").toEmbeddedDestinationObject(),
         toBuilderDestinationObject(SourceObject()),
         embeddedToDestinationObject(EmbeddedSourceObject(EmbeddedDetails(2L, "Builder"), "Embedded sample")),
-        toConversionDestinationObject(ConversionSourceObject())
+        toConversionDestinationObject(ConversionSourceObject()),
+        toOrderDto(Order())
     ).joinToString(separator = "\n")
 }

@@ -17,6 +17,7 @@ fun main() {
     println(toBuilderDestinationObject(source))
     println(embeddedToDestinationObject(EmbeddedSourceObject(EmbeddedDetails(2L, "Builder"), "Embedded sample")))
     println(toConversionDestinationObject(ConversionSourceObject()))
+    println(toOrderDto(Order()))
     println(toBuilderDtoModel(ResultRow.createAndFillValues(mapOf(DbModel.id to 1, DbModel.user to "user", DbModel.age to 30))))
     val c = Currency.getInstance(Locale.US)
     println(c.toExCurrency())

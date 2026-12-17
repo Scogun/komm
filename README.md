@@ -53,6 +53,7 @@ The **Kotlin Object Multiplatform Mapper** provides you a possibility to generat
   * [Usage](#usage-3)
   * [Rules](#rules)
   * [Type conversions](#type-conversions)
+  * [Mapper composition](#mapper-composition)
   * [Exposed - ResultRow Mapping](#exposed---resultrow-mapping)
   * [Plugins of the compiler plugin](#plugins-of-the-compiler-plugin)
   * [Limitations](#limitations)
@@ -1151,6 +1152,7 @@ Every constructor parameter and every public mutable property of the destination
 | `Destination::a from Source::b` | Taken from a source property with another name | `@MapName` |
 | `Destination::a ifNull { ... }` | Computed only when the source property is null. It can follow `from Source::b` | `@NullSubstitute` |
 | `ignore(Destination::a)` | Left to its default value or initializer | |
+| `use(toB, toC)` | Values which do not fit a property are converted by the given functions, see [Mapper composition](#mapper-composition) | |
 | | Same-named property of the source (Java getters are accepted) | |
 | `embedded(Source::b)` | Same-named property of an embedded source. A property of the source itself wins | `@MapEmbedded` |
 | | A constructor parameter without a source keeps its default value | |
@@ -1218,6 +1220,57 @@ val toDestinationObject = mapper<SourceObject, DestinationObject> {
 The names of enum constants are compared during compilation. `LEFT` and `RIGHT` have no constants in `DestinationEnum`,
 so the mapper above does not compile without `ifUnknown`. This is different from the enum plugin of KSP, which fails at run time.
 Enums inside a collection have no `ifUnknown`: use `from { }` when their constants differ.
+
+### Mapper composition
+A mapper is a function, so a mapper can be made of other mappers. `use(...)` gives it the functions for the values which do not fit:
+
+```kotlin
+data class Address(val city: String)
+data class Line(val product: String, val count: Int)
+data class Order(val id: Int, val address: Address, val billing: Address?, val lines: List<Line>)
+
+data class AddressDto(val city: String)
+data class LineDto(val product: String, val count: String)
+data class OrderDto(val id: Int, val address: AddressDto, val billing: AddressDto?, val lines: List<LineDto>)
+
+val toAddress = mapper<Address, AddressDto>()
+val toLine = mapper<Line, LineDto>()
+val toOrder = mapper<Order, OrderDto> {
+    use(toAddress, toLine)
+}
+```
+A value goes through the function which takes its type and returns the type of the property. The elements of a collection are converted in the same way:
+
+| Property | Value |
+|---|---|
+| `address` | `toAddress(address)` |
+| `billing` | `billing?.let { toAddress(it) }` |
+| `lines` | `lines.map { toLine(it) }` |
+
+* A function is any value of a function type: another mapper, a function reference such as `::toAddress`, or a lambda.
+* It takes a value, or a value and the context: `(Value) -> Result`, `(Value, Context) -> Result` or `Context.(Value) -> Result`.
+  The context of the mapper is given to it, so it has to be of the type which the function takes.
+* A null value is not given to a function. It is handled as for any other conversion: with a nullable property, `ifNull` or `allowNotNullAssertion`.
+* A function wins over the conversions of the table above, and it works when `tryAutoCast` is off.
+* Two functions which convert the same types are a compilation error, and a function which converts nothing is a warning.
+* A function is taken when the mapper is called, so a mapper can use a mapper which is declared after it, and itself:
+
+```kotlin
+data class Node(val name: String, val children: List<Node>)
+data class NodeDto(val name: String, val children: List<NodeDto>)
+
+val toNode: (Node) -> NodeDto = mapper {
+    use(toNode)
+}
+```
+`use` converts the properties of the source. To make a property of the whole source with another mapper, call it in `from`:
+
+```kotlin
+val toTransaction = mapper<Operation, Transaction> {
+    Transaction::expense from { toExpense(it) }
+}
+```
+`Transaction::expense from toExpense` is not possible: Kotlin can not tell a mapper from a lambda there.
 
 ### Exposed - ResultRow Mapping
 The Exposed plugin of the compiler plugin maps a `ResultRow` of a table. Turn it on in the build script:
