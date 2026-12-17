@@ -13,6 +13,7 @@ fun main() {
 
     println(toBuilderDestinationObject(source))
     println(embeddedToDestinationObject(EmbeddedSourceObject(EmbeddedDetails(2L, "Builder"), "Embedded sample")))
+    println(toConversionDestinationObject(ConversionSourceObject()))
     val c = Currency.getInstance(Locale.US)
     println(c.toExCurrency())
 }

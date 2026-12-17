@@ -52,6 +52,7 @@ The **Kotlin Object Multiplatform Mapper** provides you a possibility to generat
   * [Add](#add-with-gradle-4)
   * [Usage](#usage-3)
   * [Rules](#rules)
+  * [Type conversions](#type-conversions)
   * [Limitations](#limitations)
 ---
 
@@ -1082,6 +1083,7 @@ fun SourceObject.toDestinationObject(): toDestinationObject = toDestinationObjec
 Annotations get hard to read when a class is mapped from several sources or needs many converters.
 The builder DSL declares a mapping apart from the classes: a Kotlin compiler plugin replaces every `mapper { }` call with the mapping function.
 It follows the same rules as the annotations (name matching, type cast, embedded sources, null substitutes), and both can be used in one project.
+Enums and collections are converted without any plugins.
 
 The compiler plugin is experimental and works with Kotlin **2.4.0** only: a compiler plugin has to be built for the exact version of the compiler.
 
@@ -1159,7 +1161,61 @@ val toDestinationObject = mapper<SourceObject, DestinationObject>(allowNotNullAs
 }
 ```
 
+### Type conversions
+When a source value does not fit the property and `tryAutoCast` is on, the compiler plugin converts it by itself.
+The KSP plugins are not needed for that.
+
+| Source | Destination | Conversion |
+|---|---|---|
+| Any type | A type with `to<Type>()` | `to<Type>()` of the source type or of the standard library, e.g. `toInt()`, `toString()` |
+| Enum | Another enum | The constant with the same name |
+| Collection | Another collection | Each element is converted by the rules of this table, then the collection is made: `ids.map { it.toString() }.toSet()` |
+| Collection | `String` | `joinToString(", ")` |
+| `String` | Collection | `split(", ")`, then as a collection |
+
+A collection is any `Iterable`. The destination can be `List`, `MutableList`, `Set`, `MutableSet` or a type which they fit, such as `Collection`,
+and any type with a `to<Type>()` extension of `kotlin.collections`, such as `HashSet` or `SortedSet`.
+
+Two rules tune the conversions. They can follow `from Source::b` and each other:
+
+| Rule | Meaning | Annotation |
+|---|---|---|
+| `Destination::a ifUnknown { ... }` | Computed when the constant of the source enum has no constant with the same name in the destination enum | `@KOMMEnum` |
+| `Destination::a delimiter ";"` | The delimiter of a string which is joined of a collection or is split into one | `@KOMMIterableString` |
+
+```kotlin
+enum class SourceEnum { UP, DOWN, LEFT, RIGHT }
+
+enum class DestinationEnum { UP, DOWN, OTHER }
+
+data class SourceObject(
+    val direction: SourceEnum,
+    val previous: SourceEnum?,
+    val ids: List<Int>,
+    val tags: List<String>,
+    val codes: String
+)
+
+data class DestinationObject(
+    val direction: DestinationEnum,
+    val previous: DestinationEnum,
+    val ids: Set<String>,
+    val tags: String,
+    val codes: MutableList<Int>
+)
+
+val toDestinationObject = mapper<SourceObject, DestinationObject> {
+    DestinationObject::direction ifUnknown { DestinationEnum.OTHER }
+    DestinationObject::previous ifNull { DestinationEnum.UP } ifUnknown { DestinationEnum.OTHER }
+    DestinationObject::codes delimiter ";"
+}
+```
+
+The names of enum constants are compared during compilation. `LEFT` and `RIGHT` have no constants in `DestinationEnum`,
+so the mapper above does not compile without `ifUnknown`. This is different from the enum plugin of KSP, which fails at run time.
+Enums inside a collection have no `ifUnknown`: use `from { }` when their constants differ.
+
 ### Limitations
 * The rules have to be written in place, as a plain list: nothing inside `mapper { }` is executed.
-* Auto cast uses `to<Type>()` members and the extensions of `kotlin`, `kotlin.text` and `kotlin.collections` without type parameters. Use `from { }` for anything else.
-* There is no equivalent of the KSP plugins (iterable, enum, exposed), of `@MapFunction` and of the `to` direction yet.
+* `to<Type>()` is looked for among the members of the source type and the extensions of `kotlin`, `kotlin.text` and `kotlin.collections`. Use `from { }` for anything else.
+* The KSP plugins are not used by the compiler plugin. Enums and collections are converted without them; there is no equivalent of the Exposed plugin, of `@MapFunction` and of the `to` direction yet.
