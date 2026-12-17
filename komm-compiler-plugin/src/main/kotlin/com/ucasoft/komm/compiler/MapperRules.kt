@@ -30,6 +30,8 @@ internal const val MAPPER = "mapper"
 
 private const val BUILDER = "MapperBuilder"
 
+private val PROPERTY_RULES = setOf("from", "ifNull", "ifUnknown", "delimiter")
+
 internal fun IrFunction.isMapperFunction() =
     name.asString() == MAPPER && parentClassOrNull == null && getPackageFragment().packageFqName.asString() == DSL_PACKAGE
 
@@ -46,6 +48,7 @@ private fun IrCall.getArgument(kind: IrParameterKind) =
  * The rules written inside `mapper { }`.
  *
  * A handle of an [Override] is the expression given to `from` or `ifNull`: a value of the function type `C.(S) -> T`.
+ * Its cast options are [CastOptions].
  */
 internal class MapperRules(
     val overrides: Map<String, Override> = emptyMap(),
@@ -71,30 +74,16 @@ internal class MapperRulesReader(private val reporter: Reporter) {
         }
         val call = (statement as? IrCall)?.takeIf { it.symbol.owner.isBuilderFunction() }
         if (call == null) {
-            reporter.error(statement, "Only mapping rules (from, ifNull, embedded, ignore) are allowed inside mapper { }.")
+            reporter.error(statement, "Only mapping rules (from, ifNull, ifUnknown, delimiter, embedded, ignore) are allowed inside mapper { }.")
             return
         }
 
-        val receiver = call.getArgument(IrParameterKind.ExtensionReceiver)
         val value = call.getArgument(IrParameterKind.Regular)
         when (call.symbol.owner.name.asString()) {
-            "from" -> {
-                val name = getPropertyName(receiver) ?: return
-                if (value is IrPropertyReference) {
-                    add(name, call, Override(sourceName = value.symbol.owner.name.asString()))
-                } else {
-                    add(name, call, Override(explicit = getHandle(value, block) ?: return))
-                }
-            }
-            "ifNull" -> {
-                val handle = getHandle(value, block) ?: return
-                val source = (receiver as? IrCall)?.takeIf { it.symbol.owner.isBuilderFunction() }
-                if (source == null) {
-                    add(getPropertyName(receiver) ?: return, call, Override(nullSubstitute = handle))
-                } else {
-                    val name = getPropertyName(source.getArgument(IrParameterKind.ExtensionReceiver)) ?: return
-                    val sourceName = getPropertyName(source.getArgument(IrParameterKind.Regular)) ?: return
-                    add(name, call, Override(sourceName = sourceName, nullSubstitute = handle))
+            in PROPERTY_RULES -> {
+                val rule = PropertyRule()
+                if (rule.read(call, block)) {
+                    add(rule.name, call, rule.toOverride())
                 }
             }
             "embedded" -> getPropertyNames(value).forEach {
@@ -106,6 +95,53 @@ internal class MapperRulesReader(private val reporter: Reporter) {
             }
             "ignore" -> getPropertyNames(value).forEach { add(it, call, Override(ignore = true)) }
             else -> reporter.error(call, "'${call.symbol.owner.name}' is not supported by this version of the KOMM compiler plugin.")
+        }
+    }
+
+    /**
+     * The rules of one property, which follow each other:
+     * `Destination::property from Source::property ifNull { ... } ifUnknown { ... } delimiter "..."`.
+     */
+    private inner class PropertyRule {
+
+        lateinit var name: String
+        private val values = mutableMapOf<String, IrExpression>()
+        private var sourceName: String? = null
+
+        /** Reads the rule before the [call] first, as the [call] is applied to its result. */
+        fun read(call: IrCall, block: IrSimpleFunction): Boolean {
+            val function = call.symbol.owner.name.asString()
+            val receiver = call.getArgument(IrParameterKind.ExtensionReceiver)
+            val value = call.getArgument(IrParameterKind.Regular)
+            val previous = (receiver as? IrCall)?.takeIf { it.symbol.owner.isBuilderFunction() }
+            when {
+                previous != null && previous.symbol.owner.name.asString() in PROPERTY_RULES ->
+                    if (!read(previous, block)) return false
+                else -> name = getPropertyName(receiver) ?: return false
+            }
+            if (function == "from" && value is IrPropertyReference) {
+                sourceName = value.symbol.owner.name.asString()
+                return true
+            }
+            val handle = getHandle(value, block) ?: return false
+            if (values.containsKey(function)) {
+                // The first one stays, so the property gets no more errors because of this one.
+                reporter.error(call, "There is more than one $function for '$name'.")
+            } else {
+                values[function] = handle
+            }
+            return true
+        }
+
+        fun toOverride(): Override {
+            val unknown = values["ifUnknown"]
+            val delimiter = values["delimiter"]
+            return Override(
+                explicit = values["from"],
+                sourceName = sourceName,
+                nullSubstitute = values["ifNull"],
+                castOptions = if (unknown != null || delimiter != null) CastOptions(unknown, delimiter) else null
+            )
         }
     }
 

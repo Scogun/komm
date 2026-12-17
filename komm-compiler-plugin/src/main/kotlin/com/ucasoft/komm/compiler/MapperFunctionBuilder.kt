@@ -14,26 +14,31 @@ import org.jetbrains.kotlin.ir.builders.declarations.addValueParameter
 import org.jetbrains.kotlin.ir.builders.declarations.buildFun
 import org.jetbrains.kotlin.ir.builders.irBlock
 import org.jetbrains.kotlin.ir.builders.irBlockBody
+import org.jetbrains.kotlin.ir.builders.irBranch
 import org.jetbrains.kotlin.ir.builders.irCall
 import org.jetbrains.kotlin.ir.builders.irCallConstructor
+import org.jetbrains.kotlin.ir.builders.irElseBranch
+import org.jetbrains.kotlin.ir.builders.irEquals
 import org.jetbrains.kotlin.ir.builders.irGet
 import org.jetbrains.kotlin.ir.builders.irGetObject
 import org.jetbrains.kotlin.ir.builders.irIfNull
 import org.jetbrains.kotlin.ir.builders.irImplicitCast
 import org.jetbrains.kotlin.ir.builders.irNull
 import org.jetbrains.kotlin.ir.builders.irReturn
+import org.jetbrains.kotlin.ir.builders.irString
 import org.jetbrains.kotlin.ir.builders.irTemporary
+import org.jetbrains.kotlin.ir.builders.irVararg
+import org.jetbrains.kotlin.ir.builders.irWhen
 import org.jetbrains.kotlin.ir.declarations.IrConstructor
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationOrigin
 import org.jetbrains.kotlin.ir.declarations.IrDeclarationParent
-import org.jetbrains.kotlin.ir.declarations.IrFile
-import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.declarations.IrSimpleFunction
 import org.jetbrains.kotlin.ir.declarations.IrValueParameter
 import org.jetbrains.kotlin.ir.expressions.IrCall
 import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.expressions.IrStatementOrigin
 import org.jetbrains.kotlin.ir.expressions.impl.IrFunctionExpressionImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrGetEnumValueImpl
 import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.types.IrSimpleType
 import org.jetbrains.kotlin.ir.types.IrType
@@ -41,12 +46,10 @@ import org.jetbrains.kotlin.ir.types.classOrNull
 import org.jetbrains.kotlin.ir.types.makeNotNull
 import org.jetbrains.kotlin.ir.types.makeNullable
 import org.jetbrains.kotlin.ir.types.typeOrNull
+import org.jetbrains.kotlin.ir.types.typeWith
 import org.jetbrains.kotlin.ir.util.functions
 import org.jetbrains.kotlin.ir.util.patchDeclarationParents
 import org.jetbrains.kotlin.ir.util.render
-import org.jetbrains.kotlin.name.CallableId
-import org.jetbrains.kotlin.name.FqName
-import org.jetbrains.kotlin.name.Name
 import org.jetbrains.kotlin.name.SpecialNames
 
 /**
@@ -57,14 +60,15 @@ import org.jetbrains.kotlin.name.SpecialNames
 internal class MapperFunctionBuilder(
     private val context: IrPluginContext,
     private val classes: IrClasses,
-    private val file: IrFile,
+    private val conversions: Conversions,
+    private val rules: MapperRules,
     private val call: IrCall,
     private val sourceType: IrType,
     private val destinationType: IrType,
     private val contextType: IrType?
 ) {
 
-    private val conversions = mutableMapOf<ValueSource.Cast, IrSimpleFunctionSymbol>()
+    private val functions = mutableMapOf<ValueSource.Cast, IrSimpleFunctionSymbol>()
 
     private lateinit var function: IrSimpleFunction
     private lateinit var sourceParameter: IrValueParameter
@@ -75,27 +79,60 @@ internal class MapperFunctionBuilder(
         val problems = mutableListOf<Pair<PropertyInfo, String>>()
         for (slot in plan.slots) {
             val value = slot.source
+            if (value == ValueSource.Unresolved) {
+                continue
+            }
             val slotType = with(classes) { slot.slot.type.irType }
             val handle = (value as? ValueSource.Explicit)?.handle ?: (value as? ValueSource.NullSubstitute)?.handle
             if (!fits(handle as IrExpression?, slotType)) {
                 problems.add(slot.slot to "The value of the rule does not fit '${slot.slot.name}' (${slotType.render()}).")
             }
             val cast = value as? ValueSource.Cast ?: (value as? ValueSource.NullSubstitute)?.inner as? ValueSource.Cast
-            val kind = cast?.kind as? CastKind.Function ?: continue
-            val receiverType = with(classes) { cast.inner.ref.property.type.irType }.makeNotNull()
-            val expectedType = if (kind.safeCall || value is ValueSource.NullSubstitute) slotType.makeNullable() else slotType
-            val conversion = findConversion(receiverType, kind, expectedType)
-            if (conversion == null) {
+            val options = getCastOptions(slot.slot)
+            val conversion = (cast?.kind as? CastKind.Plugin)?.handle as Conversion?
+            val splitsOrJoins = conversion is Conversion.Join || conversion == Conversion.Split ||
+                    (conversion as? Conversion.Chain)?.steps?.first() == Conversion.Split
+            if (options?.unknown != null && conversion !is Conversion.EnumByName) {
+                problems.add(slot.slot to "ifUnknown can not be used for '${slot.slot.name}': it is not an enum which is mapped from another enum.")
+            }
+            if (options?.delimiter != null && !splitsOrJoins) {
                 problems.add(
-                    slot.slot to "'${cast.inner.ref}' (${receiverType.render()}) does not fit '${slot.slot.name}' (${slotType.render()}) " +
-                            "and there is no ${kind.name}() to convert it. Add a rule: ${destination.simpleName}::${slot.slot.name} from { ... }."
+                    slot.slot to "delimiter can not be used for '${slot.slot.name}': " +
+                            "it is not a string which is mapped from a collection, or a collection which is mapped from a string."
                 )
-            } else {
-                conversions[cast] = conversion
+            }
+            if (cast == null) {
+                continue
+            }
+
+            val receiverType = with(classes) { cast.inner.ref.property.type.irType }.makeNotNull()
+            val doesNotFit = "'${cast.inner.ref}' (${receiverType.render()}) does not fit '${slot.slot.name}' (${slotType.render()})"
+            val addRule = "Add a rule: ${destination.simpleName}::${slot.slot.name} from { ... }."
+            val kind = cast.kind
+            when {
+                kind is CastKind.Function -> {
+                    val expectedType = if (kind.safeCall || value is ValueSource.NullSubstitute) slotType.makeNullable() else slotType
+                    val function = conversions.findFunction(receiverType, kind.name, kind.packageName, expectedType)
+                    if (function == null) {
+                        problems.add(slot.slot to "$doesNotFit and there is no ${kind.name}() to convert it. $addRule")
+                    } else {
+                        functions[cast] = function
+                    }
+                }
+                conversion is Conversion.Failed -> problems.add(slot.slot to "$doesNotFit: ${conversion.problem}. $addRule")
+                conversion is Conversion.EnumByName -> when {
+                    options?.unknown == null && conversion.unknown.isNotEmpty() -> problems.add(
+                        slot.slot to "${conversions.describeUnknown(conversion)}. Add ifUnknown { ... } to the rule of '${slot.slot.name}'."
+                    )
+                    !fits(options?.unknown, slotType) ->
+                        problems.add(slot.slot to "The value of ifUnknown does not fit '${slot.slot.name}' (${slotType.render()}).")
+                }
             }
         }
         return problems
     }
+
+    private fun getCastOptions(slot: PropertyInfo) = rules.overrides[slot.name]?.castOptions as CastOptions?
 
     /**
      * Whether a property of the [expectedType] can take the value which a rule gives. The compiler does not check that:
@@ -150,7 +187,7 @@ internal class MapperFunctionBuilder(
 
     private fun IrBuilderWithScope.getValue(slot: PropertyInfo, value: ValueSource): IrExpression = when (value) {
         is ValueSource.Direct -> read(value)
-        is ValueSource.Cast -> convert(value)
+        is ValueSource.Cast -> convert(slot, value)
         is ValueSource.Explicit -> invoke(value.handle as IrExpression)
         is ValueSource.NullSubstitute -> irBlock {
             val inner = irTemporary(getValue(slot, value.inner))
@@ -197,14 +234,111 @@ internal class MapperFunctionBuilder(
         +irIfNull(result.type.makeNullable(), irGet(receiver), irNull(), result)
     }
 
-    private fun IrBuilderWithScope.convert(cast: ValueSource.Cast): IrExpression {
-        val conversion = conversions.getValue(cast)
-        val value = read(cast.inner)
-        return if ((cast.kind as CastKind.Function).safeCall) {
-            safeCall(value) { irCall(conversion).apply { arguments[0] = it } }
-        } else {
-            irCall(conversion).apply { arguments[0] = value }
+    private fun IrBuilderWithScope.convert(slot: PropertyInfo, cast: ValueSource.Cast): IrExpression =
+        when (val kind = cast.kind) {
+            is CastKind.Function -> {
+                val function = functions.getValue(cast)
+                val value = read(cast.inner)
+                if (kind.safeCall) {
+                    safeCall(value) { irCall(function).apply { arguments[0] = it } }
+                } else {
+                    irCall(function).apply { arguments[0] = value }
+                }
+            }
+            is CastKind.Plugin -> {
+                val conversion = kind.handle as Conversion
+                val options = getCastOptions(slot)
+                val value = read(ValueSource.Direct(cast.inner.ref, kind.access))
+                if (kind.safeCall) {
+                    safeCall(value) { convert(conversion, it, slot, options) }
+                } else {
+                    convert(conversion, value, slot, options)
+                }
+            }
         }
+
+    /** Applies the [conversion] to the not null [value]. The [options] are the ones of the [slot], so an element gets none. */
+    private fun IrBuilderWithScope.convert(
+        conversion: Conversion,
+        value: IrExpression,
+        slot: PropertyInfo?,
+        options: CastOptions?
+    ): IrExpression = when (conversion) {
+        Conversion.Identity -> value
+        is Conversion.Call -> irCall(conversion.function, conversion.type).apply {
+            conversion.typeArguments.forEachIndexed { index, type -> typeArguments[index] = type }
+            arguments[0] = value
+        }
+        is Conversion.Chain -> conversion.steps.fold(value) { result, step -> convert(step, result, slot, options) }
+        is Conversion.Each -> irCall(conversions.map, context.irBuiltIns.listClass.typeWith(conversion.resultElementType)).apply {
+            typeArguments[0] = conversion.elementType
+            typeArguments[1] = conversion.resultElementType
+            arguments[0] = value
+            arguments[1] = lambda(conversion.elementType, conversion.resultElementType) {
+                convert(conversion.element, irGet(it), null, null)
+            }
+        }
+        is Conversion.Nullable ->
+            if (conversion.assert) {
+                convert(conversion.inner, checkNotNull(value), null, null)
+            } else {
+                safeCall(value) { convert(conversion.inner, it, null, null) }
+            }
+        is Conversion.EnumByName -> irBlock {
+            val constant = irTemporary(value)
+            val unknown = options?.unknown
+            val branches = conversion.entries.map { (from, to) ->
+                irBranch(
+                    irEquals(irGet(constant), IrGetEnumValueImpl(startOffset, endOffset, conversion.sourceType, from.symbol)),
+                    IrGetEnumValueImpl(startOffset, endOffset, conversion.type, to.symbol)
+                )
+            }
+            val otherwise = if (unknown == null) irCall(context.irBuiltIns.noWhenBranchMatchedExceptionSymbol) else invoke(unknown)
+            val type = if (unknown == null || slot == null) conversion.type else with(classes) { slot.type.irType }
+            +irWhen(type, branches + irElseBranch(otherwise))
+        }
+        is Conversion.Join -> irCall(conversions.joinToString).apply {
+            typeArguments[0] = conversion.elementType
+            arguments[0] = value
+            arguments[1] = getDelimiter(options)
+        }
+        Conversion.Split -> irCall(conversions.split).apply {
+            arguments[0] = value
+            arguments[1] = irVararg(context.irBuiltIns.stringType, listOf(getDelimiter(options)))
+        }
+        is Conversion.Failed -> error("There is nothing to render: ${conversion.problem}")
+    }
+
+    private fun IrBuilderWithScope.getDelimiter(options: CastOptions?) =
+        options?.delimiter?.patchDeclarationParents(function) ?: irString(DEFAULT_DELIMITER)
+
+    /** `{ it -> body(it) }` */
+    private fun IrBuilderWithScope.lambda(
+        parameterType: IrType,
+        returnType: IrType,
+        body: IrBuilderWithScope.(IrValueParameter) -> IrExpression
+    ): IrExpression {
+        val lambda = context.irFactory.buildFun {
+            startOffset = this@lambda.startOffset
+            endOffset = this@lambda.endOffset
+            name = SpecialNames.ANONYMOUS
+            origin = IrDeclarationOrigin.LOCAL_FUNCTION_FOR_LAMBDA
+            visibility = DescriptorVisibilities.LOCAL
+            this.returnType = returnType
+        }
+        lambda.parent = scope.getLocalDeclarationParent()
+        val parameter = lambda.addValueParameter("it", parameterType)
+        lambda.body = DeclarationIrBuilder(context, lambda.symbol, startOffset, endOffset).irBlockBody {
+            +irReturn(body(parameter))
+        }
+
+        return IrFunctionExpressionImpl(
+            startOffset,
+            endOffset,
+            context.irBuiltIns.functionN(1).typeWith(parameterType, returnType),
+            lambda,
+            IrStatementOrigin.LAMBDA
+        )
     }
 
     /** `handle.invoke(context, source)`: the handle is a value of the function type `C.(S) -> T`. */
@@ -218,29 +352,7 @@ internal class MapperFunctionBuilder(
         }
     }
 
-    /** A member `name()` of the type, or an extension `Type.name()` of the standard library, which returns [expectedType]. */
-    private fun findConversion(receiverType: IrType, kind: CastKind.Function, expectedType: IrType): IrSimpleFunctionSymbol? {
-        val members = receiverType.classOrNull?.owner?.functions.orEmpty()
-            .filter { it.name.asString() == kind.name && it.parameters.all { parameter -> parameter.kind == IrParameterKind.DispatchReceiver } }
-        val finder = context.finderForSource(file)
-        val extensions = (kind.packageName?.let(::listOf) ?: CONVERSION_PACKAGES).asSequence()
-            .flatMap { finder.findFunctions(CallableId(FqName(it), Name.identifier(kind.name))) }
-            .map { it.owner }
-            .filter {
-                val receiver = it.parameters.singleOrNull()
-                receiver != null && receiver.kind == IrParameterKind.ExtensionReceiver &&
-                        classes.isSubtype(receiverType, receiver.type)
-            }
-
-        return (members + extensions)
-            .firstOrNull {
-                it.typeParameters.isEmpty() && it.visibility == DescriptorVisibilities.PUBLIC &&
-                        classes.isSubtype(it.returnType, expectedType)
-            }
-            ?.symbol
-    }
-
     private companion object {
-        val CONVERSION_PACKAGES = listOf("kotlin", "kotlin.text", "kotlin.collections")
+        const val DEFAULT_DELIMITER = ", "
     }
 }

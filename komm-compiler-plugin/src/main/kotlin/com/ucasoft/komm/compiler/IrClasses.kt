@@ -24,6 +24,7 @@ import org.jetbrains.kotlin.ir.types.classOrNull
 import org.jetbrains.kotlin.ir.types.isMarkedNullable
 import org.jetbrains.kotlin.ir.types.makeNotNull
 import org.jetbrains.kotlin.ir.types.makeNullable
+import org.jetbrains.kotlin.ir.types.removeAnnotations
 import org.jetbrains.kotlin.ir.types.typeOrNull
 import org.jetbrains.kotlin.ir.util.classId
 import org.jetbrains.kotlin.ir.util.constructors
@@ -66,10 +67,25 @@ internal class IrClasses(private val context: IrPluginContext, private val file:
 
     override fun embeddedClass(property: PropertyInfo) = getSourceInfo(property.type.irType)
 
+    /** A Java type of unknown nullability is taken as not null, as Kotlin lets it be used. */
+    fun isNullable(type: IrType) =
+        type.isMarkedNullable() && !type.hasAnnotation(StandardClassIds.Annotations.FlexibleNullability)
+
+    /** The type as Kotlin lets it be used: not null, when it is a Java type of unknown nullability. */
+    fun withoutFlexibleNullability(type: IrType) =
+        if (!type.hasAnnotation(StandardClassIds.Annotations.FlexibleNullability)) {
+            type
+        } else {
+            type.makeNotNull().removeAnnotations { it.type.classFqName == FLEXIBLE_NULLABILITY }
+        }
+
+    /** An incremental compilation compiles the file of the mapper again when the class changes. */
+    fun recordUse(irClass: IrClass) = context.recordLookup(irClass, file)
+
     /** Readable properties of the class. For a Java class its getters are properties too. */
     fun getSourceInfo(type: IrType): ClassInfo? {
         val irClass = type.classOrNull?.owner ?: return null
-        context.recordLookup(irClass, file)
+        recordUse(irClass)
         val typeArguments = getTypeArguments(irClass, type)
         val properties = irClass.properties.mapNotNull { property ->
             val getter = property.getter?.takeIf { it.isAccessibleMember() } ?: return@mapNotNull null
@@ -96,7 +112,7 @@ internal class IrClasses(private val context: IrPluginContext, private val file:
     /** Constructor parameters and mutable properties of the class, or null when it has no usable constructor. */
     fun getDestinationInfo(type: IrType): ClassInfo? {
         val irClass = type.classOrNull?.owner?.takeIf { it.canBeConstructed() } ?: return null
-        context.recordLookup(irClass, file)
+        recordUse(irClass)
         val constructor = (irClass.primaryConstructor ?: irClass.constructors.singleOrNull())
             ?.takeIf { it.visibility.isAccessible(irClass) }
             ?: return null
@@ -128,14 +144,14 @@ internal class IrClasses(private val context: IrPluginContext, private val file:
         return ClassInfo(irClass.fqName, parameters + properties, constructor)
     }
 
-    /** A Java type of unknown nullability is taken as not null, as Kotlin lets it be used. */
-    private fun getTypeInfo(type: IrType) = TypeInfo(
+    private fun getTypeInfo(type: IrType): TypeInfo = TypeInfo(
         type.classFqName?.asString() ?: type.render(),
-        type.isMarkedNullable() && !type.hasAnnotation(StandardClassIds.Annotations.FlexibleNullability),
-        handle = type
+        isNullable(type),
+        (type as? IrSimpleType)?.arguments.orEmpty().mapNotNull { it.typeOrNull }.map(::getTypeInfo),
+        type
     )
 
-    private fun getTypeArguments(irClass: IrClass, type: IrType): Map<IrTypeParameterSymbol, IrType> {
+    fun getTypeArguments(irClass: IrClass, type: IrType): Map<IrTypeParameterSymbol, IrType> {
         val arguments = (type as? IrSimpleType)?.arguments ?: return emptyMap()
         return irClass.typeParameters.zip(arguments)
             .mapNotNull { (parameter, argument) -> argument.typeOrNull?.let { parameter.symbol to it } }
@@ -157,6 +173,10 @@ internal class IrClasses(private val context: IrPluginContext, private val file:
 
     private val IrClass.fqName
         get() = classId?.asSingleFqName()?.asString() ?: name.asString()
+
+    private companion object {
+        val FLEXIBLE_NULLABILITY = StandardClassIds.Annotations.FlexibleNullability.asSingleFqName()
+    }
 
     /** `getName` -> `name`, `getURL` -> `url`, `getURLText` -> `urlText`, as Kotlin sees Java getters. */
     private fun getJavaPropertyName(functionName: String): String? {

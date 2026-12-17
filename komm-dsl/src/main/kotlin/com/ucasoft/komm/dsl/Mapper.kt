@@ -18,7 +18,8 @@ import kotlin.jvm.JvmName
  *
  * [tryAutoCast] and [allowNotNullAssertion] must be constants. They mean the same as in `MapConfiguration`.
  *
- * @param tryAutoCast convert a source value with `to<Type>()` when its type does not fit.
+ * @param tryAutoCast convert a source value when its type does not fit: with `to<Type>()`, an enum by the names
+ * of its constants, a collection by its elements, a collection into a string and back.
  * @param allowNotNullAssertion use `!!` when a nullable source goes into a non-null property.
  */
 fun <S, D> mapper(

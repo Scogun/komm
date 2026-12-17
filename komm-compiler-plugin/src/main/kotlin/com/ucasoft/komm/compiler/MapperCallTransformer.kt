@@ -3,6 +3,8 @@ package com.ucasoft.komm.compiler
 import com.ucasoft.komm.logic.MappingConfig
 import com.ucasoft.komm.logic.MappingSpec
 import com.ucasoft.komm.logic.Severity
+import com.ucasoft.komm.logic.TypeInfo
+import com.ucasoft.komm.logic.TypeRelations
 import com.ucasoft.komm.logic.describe
 import com.ucasoft.komm.logic.plan
 import org.jetbrains.kotlin.backend.common.IrElementTransformerVoidWithContext
@@ -31,8 +33,9 @@ internal class MapperCallTransformer(
     }
 
     private fun generate(call: IrCall, parent: IrDeclarationParent): IrExpression? {
-        val reporter = Reporter(messageCollector, currentFile)
-        val classes = IrClasses(context, currentFile)
+        val file = currentFile
+        val reporter = Reporter(messageCollector, file)
+        val classes = IrClasses(context, file)
         val sourceType = call.typeArguments[0]!!
         val destinationType = call.typeArguments[1]!!
         val contextType = call.typeArguments.getOrNull(2)
@@ -59,6 +62,12 @@ internal class MapperCallTransformer(
             return null
         }
 
+        val conversions = Conversions(context, classes, file, allowNotNullAssertion)
+        val types = object : TypeRelations by classes {
+
+            override fun findCast(from: TypeInfo, to: TypeInfo) =
+                with(classes) { conversions.findBuiltIn(from.irType, to.irType) }
+        }
         val plan = plan(
             MappingSpec(
                 source,
@@ -72,7 +81,7 @@ internal class MapperCallTransformer(
                     strictOverrides = true
                 )
             ),
-            classes
+            types
         )
 
         val slots = plan.slots.map { it.slot.name }.toSet()
@@ -93,14 +102,9 @@ internal class MapperCallTransformer(
                 "mapper ${source.simpleName} -> ${destination.simpleName}\n${plan.describe().prependIndent("  ")}"
             )
         }
+        val builder = MapperFunctionBuilder(context, classes, conversions, rules, call, sourceType, destinationType, contextType)
+        builder.prepare(plan, destination).forEach { reporter.error(rules.elements[it.first.name] ?: call, it.second) }
         if (reporter.hasErrors) {
-            return null
-        }
-
-        val builder = MapperFunctionBuilder(context, classes, currentFile, call, sourceType, destinationType, contextType)
-        val problems = builder.prepare(plan, destination)
-        problems.forEach { reporter.error(rules.elements[it.first.name] ?: call, it.second) }
-        if (problems.isNotEmpty()) {
             return null
         }
 

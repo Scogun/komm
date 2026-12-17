@@ -39,7 +39,7 @@ class MapperBuilder<S, D, C> private constructor() {
      * Destination::id ifNull { nextId() }
      * ```
      */
-    infix fun <T> KProperty1<D, T>.ifNull(value: C.(S) -> T): Unit = pluginIsRequired()
+    infix fun <T> KProperty1<D, T>.ifNull(value: C.(S) -> T): SourceRule<S, C, T> = pluginIsRequired()
 
     /**
      * Computes the property only when the source property is null.
@@ -48,7 +48,47 @@ class MapperBuilder<S, D, C> private constructor() {
      * Destination::id from Source::userId ifNull { nextId() }
      * ```
      */
-    infix fun <T> SourceRule<S, C, T>.ifNull(value: C.(S) -> T): Unit = pluginIsRequired()
+    infix fun <T> SourceRule<S, C, T>.ifNull(value: C.(S) -> T): SourceRule<S, C, T> = pluginIsRequired()
+
+    /**
+     * Computes an enum property when the enum constant of the same-named source property
+     * has no constant with the same name in the enum of the property.
+     *
+     * ```
+     * Destination::direction ifUnknown { Direction.OTHER }
+     * ```
+     */
+    infix fun <T> KProperty1<D, T>.ifUnknown(value: C.(S) -> T): SourceRule<S, C, T> = pluginIsRequired()
+
+    /**
+     * Computes an enum property when the enum constant of the source property
+     * has no constant with the same name in the enum of the property.
+     *
+     * ```
+     * Destination::direction from Source::heading ifNull { Direction.NONE } ifUnknown { Direction.OTHER }
+     * ```
+     */
+    infix fun <T> SourceRule<S, C, T>.ifUnknown(value: C.(S) -> T): SourceRule<S, C, T> = pluginIsRequired()
+
+    /**
+     * Sets the delimiter which joins a collection of the same-named source property into a string property,
+     * or splits a string into a collection property. It is `", "` without this rule.
+     *
+     * ```
+     * Destination::tags delimiter ";"
+     * ```
+     */
+    infix fun <T> KProperty1<D, T>.delimiter(value: String): SourceRule<S, C, T> = pluginIsRequired()
+
+    /**
+     * Sets the delimiter which joins a collection of the source property into a string property,
+     * or splits a string into a collection property. It is `", "` without this rule.
+     *
+     * ```
+     * Destination::tags from Source::labels delimiter ";"
+     * ```
+     */
+    infix fun <T> SourceRule<S, C, T>.delimiter(value: String): SourceRule<S, C, T> = pluginIsRequired()
 
     /**
      * Lets the properties of the given source properties be used as sources too (the first nested level only).
@@ -60,5 +100,5 @@ class MapperBuilder<S, D, C> private constructor() {
     fun ignore(vararg properties: KProperty1<D, *>): Unit = pluginIsRequired()
 }
 
-/** The result of `Destination::property from Source::property`, which `ifNull` can follow. */
+/** A rule about a property which is taken from the source. More rules about its value can follow: `ifNull`, `ifUnknown`, `delimiter`. */
 class SourceRule<S, C, T> private constructor()

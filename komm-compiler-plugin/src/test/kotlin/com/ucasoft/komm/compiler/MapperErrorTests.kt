@@ -202,6 +202,143 @@ internal class MapperErrorTests : MapperCompilationTests() {
     }
 
     @Test
+    fun unknownEnumConstantFails() {
+        val result = compile(
+            """
+            enum class Side { UP, DOWN, LEFT, RIGHT }
+            enum class Direction { UP, DOWN, LEFT, OTHER }
+            enum class Turn { UP, DOWN, RIGHT }
+            data class Source(val direction: Side, val turn: Side, val sides: List<Side>)
+            data class Destination(val direction: Direction, val turn: Turn?, val sides: List<Direction>)
+
+            val toDestination = mapper<Source, Destination> {
+                Destination::turn ifNull { Turn.UP }
+            }
+            """
+        )
+
+        result.exitCode.shouldBe(KotlinCompilation.ExitCode.COMPILATION_ERROR)
+        result.messages.shouldContain(
+            "KOMM: RIGHT of test.Side has no constant with the same name in test.Direction. " +
+                    "Add ifUnknown { ... } to the rule of 'direction'."
+        )
+        result.messages.shouldContain(
+            "Test.kt:13:17 KOMM: LEFT of test.Side has no constant with the same name in test.Turn. " +
+                    "Add ifUnknown { ... } to the rule of 'turn'."
+        )
+        result.messages.shouldContain(
+            "KOMM: 'sides' (kotlin.collections.List<test.Side>) does not fit 'sides' (kotlin.collections.List<test.Direction>): " +
+                    "RIGHT of test.Side has no constant with the same name in test.Direction. " +
+                    "Add a rule: Destination::sides from { ... }."
+        )
+    }
+
+    @Test
+    fun severalUnknownEnumConstantsFail() {
+        fails(
+            """
+            enum class Side { UP, DOWN, LEFT, RIGHT }
+            enum class Direction { UP, DOWN, OTHER }
+            data class Source(val direction: Side)
+            data class Destination(val direction: Direction)
+
+            val toDestination = mapper<Source, Destination>()
+            """,
+            "LEFT, RIGHT of test.Side have no constants with the same names in test.Direction. " +
+                    "Add ifUnknown { ... } to the rule of 'direction'."
+        )
+    }
+
+    @Test
+    fun conversionRuleForOtherTypeFails() {
+        val result = compile(
+            """
+            enum class Side { UP }
+            data class Source(val id: Int, val side: Side, val name: String, val ids: List<Int>, val count: Int?)
+            data class Destination(val id: String, val side: Side, val name: String, val ids: Set<Int>, val count: Int, val note: String = "")
+
+            val toDestination = mapper<Source, Destination> {
+                Destination::id ifUnknown { "none" }
+                Destination::side ifUnknown { Side.UP }
+                Destination::name delimiter ";"
+                Destination::ids delimiter ";"
+                Destination::count ifNull { 0 } ifNull { 1 }
+                Destination::note delimiter ";"
+            }
+            """
+        )
+
+        result.exitCode.shouldBe(KotlinCompilation.ExitCode.COMPILATION_ERROR)
+        listOf("id", "side").forEach {
+            result.messages.shouldContain("KOMM: ifUnknown can not be used for '$it': it is not an enum which is mapped from another enum.")
+        }
+        listOf("name", "ids").forEach {
+            result.messages.shouldContain(
+                "KOMM: delimiter can not be used for '$it': " +
+                        "it is not a string which is mapped from a collection, or a collection which is mapped from a string."
+            )
+        }
+        result.messages.shouldContain("Test.kt:15:17 KOMM: There is more than one ifNull for 'count'.")
+        result.messages.shouldContain("Test.kt:16:17 KOMM: Source has no property 'note' for 'note'.")
+        result.messages.shouldNotContain("'count' can be null")
+        result.messages.shouldNotContain("can not be used for 'note'")
+    }
+
+    @Test
+    fun unknownEnumValueOfWrongTypeFails() {
+        fails(
+            """
+            enum class Side { UP, DOWN }
+            enum class Direction { UP }
+            data class Source(val direction: Side)
+            data class Destination(val direction: Direction)
+
+            val toDestination = mapper<Source, Destination> {
+                Destination::direction ifUnknown { "none" }
+            }
+            """,
+            "The value of ifUnknown does not fit 'direction' (test.Direction).",
+            "Destination::direction ifUnknown"
+        )
+    }
+
+    @Test
+    fun collectionWhichCanNotBeConvertedFails() {
+        val result = compile(
+            """
+            class Money(val amount: Int)
+            data class Source(val prices: List<Int>, val ids: List<Int?>, val names: List<Int>, val codes: List<Int>?, val tags: String)
+            data class Destination(val prices: Set<Money>, val ids: List<Int>, val names: ArrayList<String>, val codes: List<String>, val tags: List<Money>)
+
+            val toDestination = mapper<Source, Destination>()
+            val toStrictDestination = mapper<Source, Destination>(tryAutoCast = false, allowNotNullAssertion = true)
+            """
+        )
+
+        result.exitCode.shouldBe(KotlinCompilation.ExitCode.COMPILATION_ERROR)
+        result.messages.shouldContain(
+            "KOMM: 'prices' (kotlin.collections.List<kotlin.Int>) does not fit 'prices' (kotlin.collections.Set<test.Money>): " +
+                    "there is no toMoney() to convert kotlin.Int to test.Money. Add a rule: Destination::prices from { ... }."
+        )
+        result.messages.shouldContain(
+            "KOMM: 'ids' (kotlin.collections.List<kotlin.Int?>) does not fit 'ids' (kotlin.collections.List<kotlin.Int>): " +
+                    "kotlin.Int? can be null, but kotlin.Int can not. Add a rule: Destination::ids from { ... }."
+        )
+        result.messages.shouldContain(
+            "KOMM: 'names' (kotlin.collections.List<kotlin.Int>) does not fit 'names' (java.util.ArrayList<kotlin.String>): " +
+                    "kotlin.collections has no toArrayList() to make java.util.ArrayList<kotlin.String>. Add a rule: Destination::names from { ... }."
+        )
+        result.messages.shouldContain("KOMM: 'codes' can be null, but 'codes' can not.")
+        result.messages.shouldContain(
+            "KOMM: 'tags' (kotlin.String) does not fit 'tags' (kotlin.collections.List<test.Money>): " +
+                    "there is no toMoney() to convert kotlin.String to test.Money. Add a rule: Destination::tags from { ... }."
+        )
+        result.messages.shouldContain(
+            "KOMM: 'prices' (kotlin.collections.List<kotlin.Int>) does not fit 'prices' (kotlin.collections.Set<test.Money>) and tryAutoCast is off."
+        )
+    }
+
+    @Test
     fun otherStatementsInBlockFail() {
         fails(
             """
@@ -212,7 +349,7 @@ internal class MapperErrorTests : MapperCompilationTests() {
                 println("mapping")
             }
             """,
-            "Only mapping rules (from, ifNull, embedded, ignore) are allowed inside mapper { }.",
+            "Only mapping rules (from, ifNull, ifUnknown, delimiter, embedded, ignore) are allowed inside mapper { }.",
             "println"
         )
     }
