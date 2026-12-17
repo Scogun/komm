@@ -152,6 +152,13 @@ interface MemberRules {
 
     /** Provides the value when the matched source value is null. */
     val nullSubstitute: Any?
+
+    /**
+     * Options of a cast found by [TypeRelations.findCast]: opaque, read by the renderer of the frontend.
+     * As a rule about a source value, they need a source to exist.
+     */
+    val castOptions: Any?
+        get() = null
 }
 
 /** Plain data implementation of [SlotRules]. */
@@ -161,11 +168,12 @@ class Override(
     override val ignore: Boolean = false,
     override val converter: Any? = null,
     override val castFunction: CastFunction? = null,
-    override val nullSubstitute: Any? = null
+    override val nullSubstitute: Any? = null,
+    override val castOptions: Any? = null
 ) : SlotRules, MemberRules {
 
     override val member: MemberRules?
-        get() = if (converter != null || castFunction != null || nullSubstitute != null) this else null
+        get() = if (converter != null || castFunction != null || nullSubstitute != null || castOptions != null) this else null
 }
 
 /** Everything about one source/destination pair. Multi-source filtering is done by the frontend before this point. */
@@ -184,7 +192,10 @@ interface TypeRelations {
 
     fun isAssignable(from: TypeInfo, to: TypeInfo): Boolean
 
-    /** A frontend specific cast between the types (e.g. a plugin). The result is passed back in [CastKind.Plugin]. */
+    /**
+     * A frontend specific cast between the types (e.g. a plugin or a conversion built into the frontend).
+     * The result is passed back in [CastKind.Plugin]. It is asked for only when the types do not fit and auto cast is on.
+     */
     fun findCast(from: TypeInfo, to: TypeInfo): Any? = null
 
     /** The class whose properties are reachable through an embedded [property], or null when its type is not a class. */

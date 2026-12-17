@@ -30,8 +30,26 @@ sealed class CastKind {
     /** Call `name()` on the source value, with a safe call when [safeCall] is set. */
     class Function(val name: String, val packageName: String?, val safeCall: Boolean) : CastKind()
 
-    /** A cast found by [TypeRelations.findCast]. [sourceType] is the type the cast was found for. */
-    class Plugin(val handle: Any, val sourceType: TypeInfo) : CastKind()
+    /**
+     * A cast found by [TypeRelations.findCast]. [sourceType] is the type the cast was found for.
+     *
+     * The inner source of the cast is read as it is declared: a cast which looks at nullability itself needs no more.
+     * A cast which converts a non-null value only reads the source with [access] and is applied
+     * through a safe call when [safeCall] is set, exactly as [Function] is.
+     */
+    class Plugin(
+        val handle: Any,
+        val sourceType: TypeInfo,
+        val safeCall: Boolean = false,
+        val access: Access = Access.Plain
+    ) : CastKind()
+}
+
+/** A cast found by a frontend which can show itself in [describe]. */
+interface DescribedCast {
+
+    /** A readable form of the cast applied to the [value], e.g. `value.map { it.toInt() }`. */
+    fun describe(value: String, safeCall: Boolean): String
 }
 
 sealed class ValueSource {

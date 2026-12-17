@@ -72,7 +72,7 @@ class MappingPlanner(
         if (explicit != null) {
             return ValueSource.Explicit(explicit)
         }
-        if (config.strictOverrides && (rules?.sourceName != null || rules?.member?.nullSubstitute != null)) {
+        if (config.strictOverrides && rules?.needsSource() == true) {
             report(Diagnostic.NoSourceForRule(slot, sourceName))
             return ValueSource.Unresolved
         }
@@ -82,6 +82,9 @@ class MappingPlanner(
         report(Diagnostic.NoMapping(slot, sourceName))
         return ValueSource.Unresolved
     }
+
+    private fun SlotRules.needsSource() =
+        sourceName != null || member?.let { it.nullSubstitute != null || it.castOptions != null } == true
 
     private fun findSource(slot: PropertyInfo, sourceName: String): Found {
         sourceProperties[sourceName]?.let { return Found.Source(SourceRef(null, it)) }
@@ -133,8 +136,15 @@ class MappingPlanner(
             return ValueSource.Unresolved
         }
 
+        val useSafeCall = sourceIsNullable && (useSafeAccess || destinationType.nullable)
+        val access = when {
+            useSafeCall -> Access.Safe
+            sourceIsNullable -> Access.AssertNotNull
+            else -> direct.access
+        }
+
         types.findCast(effectiveSourceType, destinationType)?.let {
-            return ValueSource.Cast(direct, CastKind.Plugin(it, effectiveSourceType))
+            return ValueSource.Cast(direct, CastKind.Plugin(it, effectiveSourceType, useSafeCall, access))
         }
 
         if (sourceIsNullable && types.isAssignable(sourceType.withNullability(false), destinationType)) {
@@ -143,12 +153,6 @@ class MappingPlanner(
 
         val defaultFunctionName = "to${destinationType.simpleName}"
         val functionName = function?.name?.ifEmpty { defaultFunctionName } ?: defaultFunctionName
-        val useSafeCall = sourceIsNullable && (useSafeAccess || destinationType.nullable)
-        val access = when {
-            useSafeCall -> Access.Safe
-            sourceIsNullable -> Access.AssertNotNull
-            else -> direct.access
-        }
 
         return ValueSource.Cast(
             ValueSource.Direct(source, access),

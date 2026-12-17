@@ -104,8 +104,13 @@ internal class MappingPlannerTests {
         override fun isAssignable(from: TypeInfo, to: TypeInfo) =
             (from.fqName == to.fqName || to.fqName == "kotlin.Any") && (to.nullable || !from.nullable)
 
-        override fun findCast(from: TypeInfo, to: TypeInfo): Any? =
-            if (from.fqName == LIST.fqName && to.fqName == SET.fqName) "plugin" else null
+        override fun findCast(from: TypeInfo, to: TypeInfo): Any? = when {
+            from.fqName == LIST.fqName && to.fqName == SET.fqName -> "plugin"
+            from.fqName == SET.fqName && to.fqName == LIST.fqName -> object : DescribedCast {
+                override fun describe(value: String, safeCall: Boolean) = "$value${if (safeCall) "?" else ""}.toList()"
+            }
+            else -> null
+        }
 
         override fun embeddedClass(property: PropertyInfo) =
             classes[property.type.fqName]?.let { ClassInfo(property.type.fqName, it) }
@@ -329,6 +334,29 @@ internal class MappingPlannerTests {
                 expected = "tags <- <cast>(tags)"
             ),
             Case(
+                "a frontend cast which can describe itself is shown as it is applied",
+                source = listOf(source("tags", SET), source("names", SET.nullable()), source("ids", SET.nullable())),
+                destination = listOf(ctor("tags", LIST), ctor("names", LIST.nullable()), ctor("ids", LIST)),
+                config = MappingConfig(allowNotNullAssertion = true),
+                expected = "tags <- tags.toList()\nnames <- names?.toList()\nids <- ids!!.toList()"
+            ),
+            Case(
+                "a frontend cast is applied through a safe call before a null substitute",
+                source = listOf(source("tags", SET.nullable())),
+                destination = listOf(ctor("tags", LIST)),
+                overrides = mapOf("tags" to Override(nullSubstitute = "resolver")),
+                expected = "tags <- tags?.toList() ?: <substitute>"
+            ),
+            Case(
+                "a frontend cast reads a nullable embedded source as the conversion function does",
+                source = listOf(source("account", ACCOUNT.nullable())),
+                destination = listOf(ctor("tags", LIST.nullable()), ctor("names", LIST)),
+                embedded = listOf("account"),
+                classes = mapOf(ACCOUNT.fqName to listOf(source("tags", SET), source("names", SET))),
+                config = MappingConfig(allowNotNullAssertion = true),
+                expected = "tags <- account?.tags?.toList()\nnames <- account!!.names.toList()"
+            ),
+            Case(
                 "a frontend cast is not asked when the types fit",
                 source = listOf(source("tags", LIST)),
                 destination = listOf(ctor("tags", LIST)),
@@ -512,11 +540,12 @@ internal class MappingPlannerTests {
                 destination = listOf(ctor("id", INT, hasDefault = true), body("name", STRING), body("age", INT)),
                 overrides = mapOf(
                     "id" to Override(sourceName = "userId"),
-                    "name" to Override(nullSubstitute = "resolver")
+                    "name" to Override(nullSubstitute = "resolver"),
+                    "age" to Override(castOptions = "options")
                 ),
                 config = MappingConfig(useConstructorDefaults = true, strictOverrides = true),
-                expected = "id <- <unresolved>\nname <- <unresolved>\nage <- <default>",
-                diagnostics = listOf("NoSourceForRule", "NoSourceForRule")
+                expected = "id <- <unresolved>\nname <- <unresolved>\nage <- <unresolved>",
+                diagnostics = listOf("NoSourceForRule", "NoSourceForRule", "NoSourceForRule")
             ),
             Case(
                 "a source property answers to its aliases and is read by its name",

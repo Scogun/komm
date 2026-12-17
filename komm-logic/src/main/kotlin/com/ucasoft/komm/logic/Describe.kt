@@ -5,7 +5,10 @@ fun ValueSource.describe(): String = when (this) {
     is ValueSource.Direct -> describeAccess()
     is ValueSource.Cast -> when (kind) {
         is CastKind.Function -> "${inner.describeAccess()}${if (kind.safeCall) "?." else "."}${kind.name}()"
-        is CastKind.Plugin -> "<cast>(${inner.describeAccess()})"
+        is CastKind.Plugin -> when (val cast = kind.handle) {
+            is DescribedCast -> cast.describe(ValueSource.Direct(inner.ref, kind.access).describeAccess(), kind.safeCall)
+            else -> "<cast>(${inner.describeAccess()})"
+        }
     }
     is ValueSource.Convert -> "<convert>(${inner.describeAccess()})"
     is ValueSource.Explicit -> "<explicit>"
