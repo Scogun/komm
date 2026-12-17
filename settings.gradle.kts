@@ -10,6 +10,8 @@ include("komm-compiler-plugin")
 
 include("komm-dsl")
 
+include("komm-gradle-plugin")
+
 include("komm-logic")
 
 include("komm-plugins-core")
