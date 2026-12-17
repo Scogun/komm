@@ -98,7 +98,7 @@ internal class MapperCallTransformer(
         }
 
         val builder = MapperFunctionBuilder(context, classes, currentFile, call, sourceType, destinationType, contextType)
-        val problems = builder.prepare(plan)
+        val problems = builder.prepare(plan, destination)
         problems.forEach { reporter.error(rules.elements[it.first.name] ?: call, it.second) }
         if (problems.isNotEmpty()) {
             return null

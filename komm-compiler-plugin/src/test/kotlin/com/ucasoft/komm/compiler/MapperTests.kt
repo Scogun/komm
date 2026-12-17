@@ -21,6 +21,50 @@ internal class MapperTests : MapperCompilationTests() {
     }
 
     @Test
+    fun mapsReadmeExample() {
+        run(
+            """
+            data class Category(val name: String)
+
+            data class SourceObject(
+                val id: Int?,
+                val userName: String,
+                val count: Int,
+                val categoryId: Long,
+                val details: Details
+            )
+
+            data class Details(val description: String)
+
+            data class DestinationObject(
+                val id: Int,
+                val name: String,
+                val count: String,
+                val category: Category?,
+                val description: String,
+                val comment: String = ""
+            )
+
+            class Lookup(val categories: Map<Long, Category>)
+
+            val toDestinationObject = mapper<SourceObject, DestinationObject, Lookup> {
+                DestinationObject::id ifNull { -1 }
+                DestinationObject::name from SourceObject::userName
+                DestinationObject::category from { categories[it.categoryId] }
+                embedded(SourceObject::details)
+            }
+
+            fun run() = toDestinationObject(
+                SourceObject(null, "user", 3, 7, Details("text")),
+                Lookup(mapOf(7L to Category("food")))
+            )
+            """
+        ).toString().shouldBe(
+            "DestinationObject(id=-1, name=user, count=3, category=Category(name=food), description=text, comment=)"
+        )
+    }
+
+    @Test
     fun computesPropertyFromSource() {
         run(
             """

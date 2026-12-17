@@ -71,7 +71,7 @@ internal class MapperFunctionBuilder(
     private var contextParameter: IrValueParameter? = null
 
     /** Finds everything the lambda needs before any IR is changed. Returns the problems by slot. */
-    fun prepare(plan: MappingPlan): List<Pair<PropertyInfo, String>> {
+    fun prepare(plan: MappingPlan, destination: ClassInfo): List<Pair<PropertyInfo, String>> {
         val problems = mutableListOf<Pair<PropertyInfo, String>>()
         for (slot in plan.slots) {
             val value = slot.source
@@ -84,7 +84,7 @@ internal class MapperFunctionBuilder(
             if (conversion == null) {
                 problems.add(
                     slot.slot to "'${cast.inner.ref}' (${receiverType.render()}) does not fit '${slot.slot.name}' (${slotType.render()}) " +
-                            "and there is no ${kind.name}() to convert it. Add a rule: ${slot.slot.name} from { ... }."
+                            "and there is no ${kind.name}() to convert it. Add a rule: ${destination.simpleName}::${slot.slot.name} from { ... }."
                 )
             } else {
                 conversions[cast] = conversion

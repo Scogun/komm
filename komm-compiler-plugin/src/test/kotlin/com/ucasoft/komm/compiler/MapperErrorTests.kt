@@ -73,7 +73,7 @@ internal class MapperErrorTests : MapperCompilationTests() {
 
             val toDestination = mapper<Source, Destination>()
             """,
-            "'price' (kotlin.Int) does not fit 'price' (test.Money) and there is no toMoney() to convert it. Add a rule: price from { ... }."
+            "'price' (kotlin.Int) does not fit 'price' (test.Money) and there is no toMoney() to convert it. Add a rule: Destination::price from { ... }."
         )
     }
 
