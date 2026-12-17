@@ -27,13 +27,18 @@ kotlin {
         jvmTest {
             dependencies {
                 implementation(project(":komm-dsl"))
+                // The acceptance test compares the builder DSL with the annotation processor.
+                implementation(project(":komm-annotations"))
+                implementation(project(":komm-processor"))
                 implementation(kotlin("test"))
                 implementation(libs.kotlin.compiler.embeddable)
                 implementation(libs.kotlin.compile.testing)
+                implementation(libs.kotlin.compile.testing.ksp)
                 implementation(libs.junit.jupiter)
                 implementation(libs.kotest.assertions)
             }
             kotlin.srcDir("src/test/kotlin")
+            resources.srcDir("src/test/resources")
         }
         all {
             languageSettings.optIn("org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi")
