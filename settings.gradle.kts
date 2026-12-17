@@ -8,7 +8,11 @@ include("komm-annotations")
 
 include("komm-compiler-plugin")
 
+include("komm-compiler-plugin-exposed")
+
 include("komm-dsl")
+
+include("komm-dsl-exposed")
 
 include("komm-gradle-plugin")
 
